@@ -17,6 +17,14 @@ const outputDir = path.resolve(
 );
 const width = Number.parseInt(process.env.OPENWYD_OFFLINE_HD_WIDTH || "3840", 10);
 const height = Number.parseInt(process.env.OPENWYD_OFFLINE_HD_HEIGHT || "2160", 10);
+const scenarioPath = process.env.OPENWYD_OFFLINE_HD_SCENARIO
+  ? path.resolve(process.env.OPENWYD_OFFLINE_HD_SCENARIO)
+  : "";
+const scenarioFrame = Number.parseInt(
+  process.env.OPENWYD_OFFLINE_HD_SCENARIO_FRAME || "0",
+  10,
+);
+const scenarioBytes = scenarioPath ? [...fs.readFileSync(scenarioPath)] : null;
 const profileDir = process.env.OPENWYD_OFFLINE_HD_PROFILE
   ? path.resolve(process.env.OPENWYD_OFFLINE_HD_PROFILE)
   : fs.mkdtempSync(path.join(os.tmpdir(), "openwyd-offline-hd-"));
@@ -63,7 +71,7 @@ async function capture(label, enabled) {
   })) url.searchParams.set(key, value);
   await page.goto(url.toString(), { waitUntil: "load", timeout: 240000 });
   await page.waitForFunction(() => window.__runtimeReady === true, null, { timeout: 240000 });
-  const telemetry = await page.evaluate(flag => {
+  const telemetry = await page.evaluate(({ flag, scenarioBytes, scenarioFrame }) => {
     window.stopAutoTick?.();
     document.body.classList.remove("loading");
     document.querySelector(".display-controls")?.style.setProperty("display", "none", "important");
@@ -73,11 +81,29 @@ async function capture(label, enabled) {
     Module._wyd_debug_set_fake_time?.(0);
     Module._wyd_compare_random_arm?.(0x4f50454e);
     if (Module._wyd_boot_client(0) !== 1) throw new Error("boot failed");
-    Module._wyd_set_field_mode(1);
-    Module._wyd_set_game_state(0);
-    for (let index = 0; index < 63; index += 1) {
-      Module._wyd_debug_advance_fake_time?.(16);
-      Module._wyd_tick_client();
+    if (scenarioBytes) {
+      const data = Uint8Array.from(scenarioBytes);
+      const pointer = Module._malloc(data.length);
+      Module.HEAPU8.set(data, pointer);
+      const loaded = Module._wyd_lab_load_scenario(pointer, data.length);
+      Module._free(pointer);
+      if (!loaded || !Module._wyd_lab_show(scenarioFrame)) {
+        throw new Error("Lab scenario was rejected");
+      }
+      for (let index = 0; index < scenarioFrame + 32; index += 1) {
+        if (Module._wyd_tick_client() < 0) throw new Error("scenario tick failed");
+        if (!Module._wyd_lab_is_pending()) break;
+      }
+      if (Module._wyd_lab_is_pending()) {
+        throw new Error("Lab scenario did not reach its requested frame");
+      }
+    } else {
+      Module._wyd_set_field_mode(1);
+      Module._wyd_set_game_state(0);
+      for (let index = 0; index < 63; index += 1) {
+        Module._wyd_debug_advance_fake_time?.(16);
+        Module._wyd_tick_client();
+      }
     }
     return {
       enabled: Module._wyd_d3d9_optimized_offline_hd_enabled(),
@@ -105,7 +131,11 @@ async function capture(label, enabled) {
         Module._wyd_debug_camera_v(),
       ],
     };
-  }, enabled ? 1 : 0);
+  }, {
+    flag: enabled ? 1 : 0,
+    scenarioBytes,
+    scenarioFrame,
+  });
   const full = path.join(outputDir, `${label}-full.png`);
   await page.locator("#canvas").screenshot({ path: full });
   await page.close();

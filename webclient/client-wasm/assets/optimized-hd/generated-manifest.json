@@ -8,6 +8,98 @@
       "mipPolicy": "unassociated-rgba-lanczos-v1",
       "model": "RealESRGAN_x4plus",
       "modelSha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
+      "output": "webclient/client-wasm/assets/optimized-hd/Env/tile01080.wys.owhd",
+      "outputSha256": "4de460bfc6dff1e96568acefd233420e057a45725d8a14dbb239ff64ac537d7b",
+      "outputSize": [
+        512,
+        512
+      ],
+      "source": "Env/tile01080.wys",
+      "sourceAlphaDelta": 0.0,
+      "sourceColorDelta": 6.94694,
+      "sourceFnv1a64": "e37a2fa0fa1cd666",
+      "sourceSha256": "4535a686018ace7847d1a89e23a585b06729f42f29ab37499eeb2ec89403460f",
+      "sourceSize": [
+        128,
+        128
+      ]
+    },
+    {
+      "catalogAlphaMode": "N",
+      "colorPolicy": "official-local-color-v1",
+      "mipCount": 10,
+      "mipPolicy": "unassociated-rgba-lanczos-v1",
+      "model": "RealESRGAN_x4plus",
+      "modelSha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
+      "output": "webclient/client-wasm/assets/optimized-hd/Env/tile01081.wys.owhd",
+      "outputSha256": "4421b37ee6bc659b6005f3d194c83d58d72555eaa286b71b143ec47e71d6e27f",
+      "outputSize": [
+        512,
+        512
+      ],
+      "source": "Env/tile01081.wys",
+      "sourceAlphaDelta": 0.0,
+      "sourceColorDelta": 6.935954,
+      "sourceFnv1a64": "0c34343ba8ebcbd2",
+      "sourceSha256": "d142d07d8ccbf0cbeb7c4c881eb640afaad5c73106e93c4c5463fac95de309e4",
+      "sourceSize": [
+        128,
+        128
+      ]
+    },
+    {
+      "catalogAlphaMode": "N",
+      "colorPolicy": "official-local-color-v1",
+      "mipCount": 10,
+      "mipPolicy": "unassociated-rgba-lanczos-v1",
+      "model": "RealESRGAN_x4plus",
+      "modelSha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
+      "output": "webclient/client-wasm/assets/optimized-hd/Env/tile01082.wys.owhd",
+      "outputSha256": "b507572f0bedaa08d8eeb1c0e8c195d245512029349a90ec685a80aceee98bf5",
+      "outputSize": [
+        512,
+        512
+      ],
+      "source": "Env/tile01082.wys",
+      "sourceAlphaDelta": 0.0,
+      "sourceColorDelta": 6.354105,
+      "sourceFnv1a64": "edee242aa2125af2",
+      "sourceSha256": "3c31452ce204731f6e87e55e56a315451ece3d86e332ac203db466fb40e9b35e",
+      "sourceSize": [
+        128,
+        128
+      ]
+    },
+    {
+      "catalogAlphaMode": "N",
+      "colorPolicy": "official-local-color-v1",
+      "mipCount": 10,
+      "mipPolicy": "unassociated-rgba-lanczos-v1",
+      "model": "RealESRGAN_x4plus",
+      "modelSha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
+      "output": "webclient/client-wasm/assets/optimized-hd/Env/tile01083.wys.owhd",
+      "outputSha256": "e6c115cc283291c745a161ed9447a8c814686992a596327533455980a5e78e72",
+      "outputSize": [
+        512,
+        512
+      ],
+      "source": "Env/tile01083.wys",
+      "sourceAlphaDelta": 0.0,
+      "sourceColorDelta": 6.2217,
+      "sourceFnv1a64": "9fc2e498fe83f1ed",
+      "sourceSha256": "651168af8fb0264db4350ca75e8adea3d70cbd92550667db7036b673c62c47d3",
+      "sourceSize": [
+        128,
+        128
+      ]
+    },
+    {
+      "catalogAlphaMode": "N",
+      "colorPolicy": "official-local-color-v1",
+      "mipCount": 10,
+      "mipPolicy": "unassociated-rgba-lanczos-v1",
+      "model": "RealESRGAN_x4plus",
+      "modelSha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
       "output": "webclient/client-wasm/assets/optimized-hd/Env/tile08080.wys.owhd",
       "outputSha256": "0629ecef95b80bb53bede235f195f3b1527321678078168b66f6400faafc32ac",
       "outputSize": [
@@ -180,98 +272,6 @@
       "sourceColorDelta": 6.642049,
       "sourceFnv1a64": "1ccbf5c79dc8e44a",
       "sourceSha256": "2d114c7824f3e6c1a29294651e85a27385a249494dfef9654da12268cc5ef3e6",
-      "sourceSize": [
-        128,
-        128
-      ]
-    },
-    {
-      "catalogAlphaMode": "N",
-      "colorPolicy": "official-local-color-v1",
-      "mipCount": 10,
-      "mipPolicy": "unassociated-rgba-lanczos-v1",
-      "model": "RealESRGAN_x4plus",
-      "modelSha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
-      "output": "webclient/client-wasm/assets/optimized-hd/Env/tile01080.wys.owhd",
-      "outputSha256": "4de460bfc6dff1e96568acefd233420e057a45725d8a14dbb239ff64ac537d7b",
-      "outputSize": [
-        512,
-        512
-      ],
-      "source": "Env/tile01080.wys",
-      "sourceAlphaDelta": 0.0,
-      "sourceColorDelta": 6.94694,
-      "sourceFnv1a64": "e37a2fa0fa1cd666",
-      "sourceSha256": "4535a686018ace7847d1a89e23a585b06729f42f29ab37499eeb2ec89403460f",
-      "sourceSize": [
-        128,
-        128
-      ]
-    },
-    {
-      "catalogAlphaMode": "N",
-      "colorPolicy": "official-local-color-v1",
-      "mipCount": 10,
-      "mipPolicy": "unassociated-rgba-lanczos-v1",
-      "model": "RealESRGAN_x4plus",
-      "modelSha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
-      "output": "webclient/client-wasm/assets/optimized-hd/Env/tile01081.wys.owhd",
-      "outputSha256": "4421b37ee6bc659b6005f3d194c83d58d72555eaa286b71b143ec47e71d6e27f",
-      "outputSize": [
-        512,
-        512
-      ],
-      "source": "Env/tile01081.wys",
-      "sourceAlphaDelta": 0.0,
-      "sourceColorDelta": 6.935954,
-      "sourceFnv1a64": "0c34343ba8ebcbd2",
-      "sourceSha256": "d142d07d8ccbf0cbeb7c4c881eb640afaad5c73106e93c4c5463fac95de309e4",
-      "sourceSize": [
-        128,
-        128
-      ]
-    },
-    {
-      "catalogAlphaMode": "N",
-      "colorPolicy": "official-local-color-v1",
-      "mipCount": 10,
-      "mipPolicy": "unassociated-rgba-lanczos-v1",
-      "model": "RealESRGAN_x4plus",
-      "modelSha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
-      "output": "webclient/client-wasm/assets/optimized-hd/Env/tile01082.wys.owhd",
-      "outputSha256": "b507572f0bedaa08d8eeb1c0e8c195d245512029349a90ec685a80aceee98bf5",
-      "outputSize": [
-        512,
-        512
-      ],
-      "source": "Env/tile01082.wys",
-      "sourceAlphaDelta": 0.0,
-      "sourceColorDelta": 6.354105,
-      "sourceFnv1a64": "edee242aa2125af2",
-      "sourceSha256": "3c31452ce204731f6e87e55e56a315451ece3d86e332ac203db466fb40e9b35e",
-      "sourceSize": [
-        128,
-        128
-      ]
-    },
-    {
-      "catalogAlphaMode": "N",
-      "colorPolicy": "official-local-color-v1",
-      "mipCount": 10,
-      "mipPolicy": "unassociated-rgba-lanczos-v1",
-      "model": "RealESRGAN_x4plus",
-      "modelSha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
-      "output": "webclient/client-wasm/assets/optimized-hd/Env/tile01083.wys.owhd",
-      "outputSha256": "e6c115cc283291c745a161ed9447a8c814686992a596327533455980a5e78e72",
-      "outputSize": [
-        512,
-        512
-      ],
-      "source": "Env/tile01083.wys",
-      "sourceAlphaDelta": 0.0,
-      "sourceColorDelta": 6.2217,
-      "sourceFnv1a64": "9fc2e498fe83f1ed",
-      "sourceSha256": "651168af8fb0264db4350ca75e8adea3d70cbd92550667db7036b673c62c47d3",
       "sourceSize": [
         128,
         128

@@ -234,6 +234,16 @@ def main() -> int:
     )
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--entry", action="append", default=[])
+    parser.add_argument(
+        "--include-unapproved",
+        action="store_true",
+        help="build explicitly selected candidates before their visual A/B approval",
+    )
+    parser.add_argument(
+        "--prune-unapproved",
+        action="store_true",
+        help="drop generated-manifest records for candidates that were not approved",
+    )
     parser.add_argument("--force", action="store_true")
     args = parser.parse_args()
 
@@ -254,19 +264,37 @@ def main() -> int:
     ):
         catalog_alpha_modes.update(read_texture_alpha_modes(catalog))
     selected = {value.replace("\\", "/").lower() for value in args.entry}
+    if args.include_unapproved and not selected:
+        raise ValueError("--include-unapproved requires at least one --entry")
     entries = [
         entry
         for entry in manifest.get("entries", [])
-        if entry.get("approved") is True
+        if (entry.get("approved") is True or args.include_unapproved)
         and (not selected or entry["source"].replace("\\", "/").lower() in selected)
     ]
     if not entries:
         raise ValueError("manifest has no matching approved entries")
 
     upsampler = make_realesrgan(model_path)
+    manifest_output = output_root / "generated-manifest.json"
+    existing_generated: dict[str, dict[str, object]] = {}
+    if manifest_output.is_file():
+        previous = json.loads(manifest_output.read_text(encoding="utf-8"))
+        existing_generated = {
+            str(record.get("source", "")).replace("\\", "/").lower(): record
+            for record in previous.get("generated", [])
+            if record.get("source")
+        }
+    approved_sources = {
+        str(entry["source"]).replace("\\", "/").lower()
+        for entry in manifest.get("entries", [])
+        if entry.get("approved") is True
+    }
     generated: list[dict[str, object]] = []
+    processed_sources: set[str] = set()
     for entry in entries:
         source_relative = Path(entry["source"])
+        processed_sources.add(source_relative.as_posix().lower())
         source = release_root / source_relative
         if not source.is_file():
             raise FileNotFoundError(source)
@@ -275,8 +303,19 @@ def main() -> int:
             raise ValueError(f"only 4x derivatives are currently supported: {source_relative}")
         destination = output_root / Path(f"{source_relative.as_posix()}.owhd")
         if destination.is_file() and not args.force:
-            print(f"[optimized-hd] exists, use --force to rebuild: {destination}")
-            continue
+            existing = existing_generated.get(source_relative.as_posix().lower())
+            source_bytes = source.read_bytes()
+            if (
+                existing
+                and existing.get("sourceSha256") == hashlib.sha256(source_bytes).hexdigest()
+                and existing.get("outputSha256") == sha256_file(destination)
+            ):
+                generated.append(existing)
+                print(f"[optimized-hd] verified existing: {destination}")
+                continue
+            raise ValueError(
+                f"unverified existing derivative, rebuild with --force: {destination}"
+            )
 
         original = decode_texture(source)
         catalog_key = source_relative.as_posix().lower()
@@ -330,12 +369,33 @@ def main() -> int:
             f"mips={len(mips)} bytes={destination.stat().st_size}"
         )
 
+    # ``--entry`` is intentionally incremental. Keep the verified records for
+    # every other derivative already present instead of publishing a partial
+    # generated manifest that silently forgets shipped assets.
+    for source_key, record in existing_generated.items():
+        if source_key in processed_sources:
+            continue
+        if args.prune_unapproved and source_key not in approved_sources:
+            print(f"[optimized-hd] pruned unapproved: {record['source']}")
+            continue
+        source = release_root / Path(str(record["source"]))
+        destination = repo_root / Path(str(record["output"]))
+        if not source.is_file() or not destination.is_file():
+            raise ValueError(f"generated manifest references a missing asset: {source_key}")
+        if (
+            record.get("sourceSha256") != sha256_file(source)
+            or record.get("outputSha256") != sha256_file(destination)
+        ):
+            raise ValueError(f"generated manifest identity mismatch: {source_key}")
+        generated.append(record)
+
+    generated.sort(key=lambda record: str(record["source"]).lower())
+
     generated_manifest = {
         "schemaVersion": 1,
         "format": "OWHDv1",
         "generated": generated,
     }
-    manifest_output = output_root / "generated-manifest.json"
     atomic_write(
         manifest_output,
         (json.dumps(generated_manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"),
