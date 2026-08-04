@@ -573,6 +573,9 @@ uint64_t g_optimized_offline_hd_rejected = 0;
 uint64_t g_optimized_offline_hd_source_pixels = 0;
 uint64_t g_optimized_offline_hd_physical_pixels = 0;
 std::vector<std::string> g_optimized_offline_hd_samples;
+bool g_optimized_actor_materials_enabled = true;
+uint64_t g_optimized_actor_materials_loaded = 0;
+uint64_t g_optimized_actor_materials_rejected = 0;
 std::vector<std::string> g_drawn_texture_paths;
 std::unordered_set<std::string> g_drawn_texture_path_seen;
 uint64_t g_native_buffer_uploads = 0;
@@ -1478,6 +1481,10 @@ class DummyDirect3DTexture9 final : public IDirect3DTexture9, private ComRefBase
       glDeleteTextures(1, &gl_texture);
       gl_texture = 0;
     }
+    if (gl_actor_material_texture != 0) {
+      glDeleteTextures(1, &gl_actor_material_texture);
+      gl_actor_material_texture = 0;
+    }
   }
 
   HRESULT QueryInterface(REFIID, void** ppvObject) override { return QueryInterfaceImpl(ppvObject); }
@@ -1497,11 +1504,15 @@ class DummyDirect3DTexture9 final : public IDirect3DTexture9, private ComRefBase
   std::vector<uint8_t> pixels;
   std::vector<DecodedTextureMip> embedded_mips;
   std::vector<DecodedTextureMip> optimized_hd_mips;
+  std::vector<DecodedTextureMip> optimized_actor_material_mips;
   uint64_t source_file_hash = 0;
   bool optimized_hd_checked = false;
   bool optimized_hd_valid = false;
+  bool optimized_actor_material_checked = false;
+  bool optimized_actor_material_valid = false;
   bool locked = false;
   GLuint gl_texture = 0;
+  GLuint gl_actor_material_texture = 0;
   bool gl_dirty = true;
   GLint gl_wrap_s = -1;
   GLint gl_wrap_t = -1;
@@ -6329,8 +6340,10 @@ struct WasmNativeActorProgram {
   GLint uni_skinmesh_variant = -1;
   GLint uni_sampler0 = -1;
   GLint uni_sampler1 = -1;
+  GLint uni_material_map = -1;
   GLint uni_use_texture0 = -1;
   GLint uni_use_texture1 = -1;
+  GLint uni_use_material_map = -1;
   GLint uni_color_op0 = -1;
   GLint uni_color_arg10 = -1;
   GLint uni_color_arg20 = -1;
@@ -6680,6 +6693,131 @@ bool EnsureOptimizedOfflineHdTexture(DummyDirect3DTexture9* tex) {
   return true;
 }
 
+std::string OptimizedActorMaterialVirtualPath(const std::string& source_path) {
+  const std::string color_path = OptimizedHdVirtualPath(source_path);
+  static constexpr const char* kColorRoot = "/OptimizedHD/";
+  if (color_path.rfind(kColorRoot, 0) != 0 ||
+      color_path.size() <= std::strlen(kColorRoot) + 5u) {
+    return {};
+  }
+  std::string relative = color_path.substr(std::strlen(kColorRoot));
+  relative.resize(relative.size() - 5u);  // .owhd
+  return "/OptimizedMaterials/" + relative + ".ownr";
+}
+
+bool EnsureOptimizedActorMaterialTexture(DummyDirect3DTexture9* tex) {
+  if (!tex || tex->optimized_actor_material_checked)
+    return tex && tex->optimized_actor_material_valid;
+  tex->optimized_actor_material_checked = true;
+  if (!g_optimized_actor_materials_enabled ||
+      wyd_optimized_view_enabled() == 0 ||
+      !OpenWydNativeRendererEnabled() || tex->source_file_hash == 0 ||
+      tex->debug_source_path.empty()) {
+    return false;
+  }
+  const std::string virtual_path =
+      OptimizedActorMaterialVirtualPath(tex->debug_source_path);
+  if (virtual_path.empty()) return false;
+  const std::filesystem::path resolved =
+      ResolveCaseInsensitivePath(virtual_path.c_str());
+  std::error_code file_error;
+  if (!std::filesystem::is_regular_file(resolved, file_error) || file_error)
+    return false;
+  const uintmax_t file_size = std::filesystem::file_size(resolved, file_error);
+  const auto reject = [&]() {
+    ++g_optimized_actor_materials_rejected;
+    return false;
+  };
+  if (file_error || file_size < 40u || file_size > 32u * 1024u * 1024u)
+    return reject();
+  std::ifstream input(resolved, std::ios::binary);
+  std::vector<uint8_t> bytes(
+      (std::istreambuf_iterator<char>(input)),
+      std::istreambuf_iterator<char>());
+  static constexpr std::array<uint8_t, 8> kMagic{
+      'O', 'W', 'N', 'R', 'v', '1', 0, 0};
+  if (bytes.size() != static_cast<size_t>(file_size) || bytes.size() < 40u ||
+      std::memcmp(bytes.data(), kMagic.data(), kMagic.size()) != 0)
+    return reject();
+  const uint32_t version = ReadUnaligned<uint32_t>(bytes.data() + 8u);
+  const uint32_t header_size = ReadUnaligned<uint32_t>(bytes.data() + 12u);
+  const uint64_t source_hash = ReadUnaligned<uint64_t>(bytes.data() + 16u);
+  const uint32_t source_width = ReadUnaligned<uint32_t>(bytes.data() + 24u);
+  const uint32_t source_height = ReadUnaligned<uint32_t>(bytes.data() + 28u);
+  const uint32_t mip_count = ReadUnaligned<uint32_t>(bytes.data() + 32u);
+  if (version != 1u || header_size != 40u ||
+      source_hash != tex->source_file_hash || source_width != tex->width ||
+      source_height != tex->height || mip_count == 0u || mip_count > 16u)
+    return reject();
+  size_t cursor = header_size;
+  uint32_t previous_width = 0;
+  uint32_t previous_height = 0;
+  tex->optimized_actor_material_mips.clear();
+  tex->optimized_actor_material_mips.reserve(mip_count);
+  for (uint32_t level = 0; level < mip_count; ++level) {
+    if (cursor > bytes.size() || bytes.size() - cursor < 12u) return reject();
+    const uint32_t width = ReadUnaligned<uint32_t>(bytes.data() + cursor);
+    const uint32_t height = ReadUnaligned<uint32_t>(bytes.data() + cursor + 4u);
+    const uint32_t rgba_bytes = ReadUnaligned<uint32_t>(bytes.data() + cursor + 8u);
+    cursor += 12u;
+    const uint64_t expected = static_cast<uint64_t>(width) * height * 4u;
+    const bool dimensions_valid = level == 0u
+        ? width == source_width && height == source_height
+        : width == std::max(1u, previous_width / 2u) &&
+          height == std::max(1u, previous_height / 2u);
+    if (!dimensions_valid || expected != rgba_bytes || cursor > bytes.size() ||
+        rgba_bytes > bytes.size() - cursor) {
+      return reject();
+    }
+    DecodedTextureMip mip{};
+    mip.width = width;
+    mip.height = height;
+    mip.rgba.assign(bytes.begin() + static_cast<ptrdiff_t>(cursor),
+                    bytes.begin() + static_cast<ptrdiff_t>(cursor + rgba_bytes));
+    tex->optimized_actor_material_mips.push_back(std::move(mip));
+    cursor += rgba_bytes;
+    previous_width = width;
+    previous_height = height;
+  }
+  if (cursor != bytes.size()) return reject();
+
+  glGenTextures(1, &tex->gl_actor_material_texture);
+  glActiveTexture(GL_TEXTURE2);
+  glBindTexture(GL_TEXTURE_2D, tex->gl_actor_material_texture);
+  for (size_t level = 0; level < tex->optimized_actor_material_mips.size(); ++level) {
+    const DecodedTextureMip& mip = tex->optimized_actor_material_mips[level];
+    glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), GL_RGBA,
+                 static_cast<GLsizei>(mip.width), static_cast<GLsizei>(mip.height),
+                 0, GL_RGBA, GL_UNSIGNED_BYTE, mip.rgba.data());
+  }
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  // The auxiliary map uses exactly the same UV addressing as its albedo.
+  // Actor textures are normally wrapped, but hard-coding that here creates a
+  // seam if an official material requests clamp or mirror at draw time.
+  glTexParameteri(
+      GL_TEXTURE_2D, GL_TEXTURE_WRAP_S,
+      tex->gl_wrap_s >= 0 ? tex->gl_wrap_s : GL_REPEAT);
+  glTexParameteri(
+      GL_TEXTURE_2D, GL_TEXTURE_WRAP_T,
+      tex->gl_wrap_t >= 0 ? tex->gl_wrap_t : GL_REPEAT);
+  glTexParameteri(GL_TEXTURE_2D, 0x813D,
+                  static_cast<GLint>(tex->optimized_actor_material_mips.size() - 1u));
+  if (g_texture_anisotropy_supported) {
+    glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT,
+                    std::min(8.0f, g_texture_anisotropy_max));
+  }
+  if (glGetError() != GL_NO_ERROR) {
+    glDeleteTextures(1, &tex->gl_actor_material_texture);
+    tex->gl_actor_material_texture = 0;
+    tex->optimized_actor_material_mips.clear();
+    return reject();
+  }
+  tex->optimized_actor_material_valid = true;
+  ++g_optimized_actor_materials_loaded;
+  return true;
+}
+
 extern "C" void wyd_d3d9_set_optimized_offline_hd_enabled(int enabled) {
   g_optimized_offline_hd_enabled = enabled != 0;
 }
@@ -6712,6 +6850,22 @@ extern "C" const char* wyd_d3d9_optimized_offline_hd_sample(uint32_t index) {
   return index < g_optimized_offline_hd_samples.size()
       ? g_optimized_offline_hd_samples[index].c_str()
       : "";
+}
+
+extern "C" void wyd_d3d9_set_optimized_actor_materials_enabled(int enabled) {
+  g_optimized_actor_materials_enabled = enabled != 0;
+}
+
+extern "C" int wyd_d3d9_optimized_actor_materials_enabled() {
+  return g_optimized_actor_materials_enabled ? 1 : 0;
+}
+
+extern "C" uint32_t wyd_d3d9_optimized_actor_materials_loaded() {
+  return static_cast<uint32_t>(g_optimized_actor_materials_loaded);
+}
+
+extern "C" uint32_t wyd_d3d9_optimized_actor_materials_rejected() {
+  return static_cast<uint32_t>(g_optimized_actor_materials_rejected);
 }
 
 extern "C" uint32_t wyd_d3d9_drawn_texture_path_count() {
@@ -12279,6 +12433,7 @@ out highp vec2 vUV0;
 out highp vec2 vUV1;
 out highp vec3 vLightNormal;
 out highp vec3 vViewDirection;
+out highp vec3 vViewPosition;
 out highp float vFogFactor;
 
 int safeBone(uint value) {
@@ -12353,6 +12508,7 @@ void main() {
   // Keep this as a varying so the optimized fragment path can evaluate the
   // official material's specular response per pixel instead of discarding it.
   vViewDirection = normalize(-cameraPosition);
+  vViewPosition = cameraPosition;
   vUV0 = aUV0;
   float generatedOffset = (uSkinMeshVariant == 1) ? uC0.y : uC0.z;
   vUV1 = vec2(cameraNormal.x + generatedOffset,
@@ -12369,8 +12525,10 @@ precision highp int;
 
 uniform sampler2D uSampler0;
 uniform sampler2D uSampler1;
+uniform sampler2D uMaterialMap;
 uniform int uUseTexture0;
 uniform int uUseTexture1;
+uniform int uUseMaterialMap;
 uniform int uColorOp0;
 uniform int uColorArg10;
 uniform int uColorArg20;
@@ -12402,6 +12560,7 @@ in highp vec2 vUV0;
 in highp vec2 vUV1;
 in highp vec3 vLightNormal;
 in highp vec3 vViewDirection;
+in highp vec3 vViewPosition;
 in highp float vFogFactor;
 layout(location = 0) out vec4 outColor;
 
@@ -12493,8 +12652,32 @@ vec3 linearToSrgb(vec3 value) {
   return mix(high, low, vec3(lower));
 }
 
+vec3 materialNormal(vec3 geometricNormal, vec3 tangentNormal) {
+  vec3 dp1 = dFdx(vViewPosition);
+  vec3 dp2 = dFdy(vViewPosition);
+  vec2 duv1 = dFdx(vUV0);
+  vec2 duv2 = dFdy(vUV0);
+  vec3 dp2Perpendicular = cross(dp2, geometricNormal);
+  vec3 dp1Perpendicular = cross(geometricNormal, dp1);
+  vec3 tangent = dp2Perpendicular * duv1.x + dp1Perpendicular * duv2.x;
+  vec3 bitangent = dp2Perpendicular * duv1.y + dp1Perpendicular * duv2.y;
+  float largest = max(dot(tangent, tangent), dot(bitangent, bitangent));
+  if (largest <= 1.0e-12) return geometricNormal;
+  float inverseLength = inversesqrt(largest);
+  return normalize(
+      tangent * (tangentNormal.x * inverseLength) +
+      bitangent * (tangentNormal.y * inverseLength) +
+      geometricNormal * tangentNormal.z);
+}
+
 void main() {
   vec3 surfaceNormal = normalize(vLightNormal);
+  vec4 materialSample = vec4(0.5, 0.5, 1.0, 0.62);
+  if (uUseMaterialMap != 0) {
+    materialSample = texture(uMaterialMap, vUV0);
+    surfaceNormal = materialNormal(
+        surfaceNormal, normalize(materialSample.xyz * 2.0 - 1.0));
+  }
   vec3 lightDirection = normalize(uLight.xyz);
   float ndotl = max(dot(surfaceNormal, lightDirection), 0.0);
   // skinmesh5 belongs to the original vegetation family. Its vs_1_1
@@ -12550,13 +12733,23 @@ void main() {
     vec3 viewDirection = normalize(vViewDirection);
     vec3 halfDirection = normalize(lightDirection + viewDirection);
     float authoredPower = uMaterialPower > 0.5 ? uMaterialPower : 28.0;
+    if (uUseMaterialMap != 0) {
+      float roughness = clamp(materialSample.a, 0.18, 0.92);
+      authoredPower = mix(96.0, 8.0, roughness * roughness);
+    }
     float highlight = pow(max(dot(surfaceNormal, halfDirection), 0.0),
                           clamp(authoredPower, 4.0, 96.0));
     vec3 specularColor = srgbToLinear(clamp(uMaterialSpecular.rgb, 0.0, 1.0));
     // Keep the energy deliberately below the old fixed-function diffuse
     // contribution.  This is enough to reveal curved armor at 4K without the
     // plastic rim bands produced by an unmasked Fresnel term.
-    current.rgb += specularColor * (highlight * 0.055);
+    if (uUseMaterialMap != 0) {
+      vec3 baseSpecular = mix(vec3(0.04), clamp(current.rgb, 0.0, 1.0), 0.18);
+      float fresnel = pow(1.0 - max(dot(surfaceNormal, viewDirection), 0.0), 5.0);
+      current.rgb += baseSpecular * highlight * (0.42 + fresnel * 0.24);
+    } else {
+      current.rgb += specularColor * (highlight * 0.055);
+    }
   }
 
   current = clamp(current, 0.0, 1.0);
@@ -12642,8 +12835,10 @@ void main() {
   NATIVE_ACTOR_UNIFORM(uni_skinmesh_variant, "uSkinMeshVariant");
   NATIVE_ACTOR_UNIFORM(uni_sampler0, "uSampler0");
   NATIVE_ACTOR_UNIFORM(uni_sampler1, "uSampler1");
+  NATIVE_ACTOR_UNIFORM(uni_material_map, "uMaterialMap");
   NATIVE_ACTOR_UNIFORM(uni_use_texture0, "uUseTexture0");
   NATIVE_ACTOR_UNIFORM(uni_use_texture1, "uUseTexture1");
+  NATIVE_ACTOR_UNIFORM(uni_use_material_map, "uUseMaterialMap");
   NATIVE_ACTOR_UNIFORM(uni_color_op0, "uColorOp0");
   NATIVE_ACTOR_UNIFORM(uni_color_arg10, "uColorArg10");
   NATIVE_ACTOR_UNIFORM(uni_color_arg20, "uColorArg20");
@@ -12860,6 +13055,19 @@ bool TryDrawNativeActor(
   glUniform1i(g_native_actor_program.uni_sampler1, 1);
   glUniform1i(g_native_actor_program.uni_use_texture0, has_texture0 ? 1 : 0);
   glUniform1i(g_native_actor_program.uni_use_texture1, has_texture1 ? 1 : 0);
+  DummyDirect3DTexture9* actor_albedo = AsTexture(g_ffp_state.textures[0]);
+  const bool use_actor_material =
+      skinmesh_variant < 5 && !g_wasm_d3d9_state.blend_enabled &&
+      EnsureOptimizedActorMaterialTexture(actor_albedo);
+  glActiveTexture(GL_TEXTURE2);
+  glBindTexture(
+      GL_TEXTURE_2D,
+      use_actor_material ? actor_albedo->gl_actor_material_texture : 0);
+  glUniform1i(g_native_actor_program.uni_material_map, 2);
+  glUniform1i(
+      g_native_actor_program.uni_use_material_map,
+      use_actor_material ? 1 : 0);
+  glActiveTexture(GL_TEXTURE0);
 #define SET_NATIVE_STAGE_UNIFORM(field, stage, type, fallback) \
   glUniform1i(g_native_actor_program.field, \
               static_cast<GLint>(StageStateValue(stage, type, fallback)))
@@ -14536,6 +14744,13 @@ HRESULT WydD3D9Surface_UnlockRect(IDirect3DSurface9* surface) {
     s->owner->optimized_hd_mips.clear();
     s->owner->optimized_hd_valid = false;
     s->owner->optimized_hd_checked = true;
+    s->owner->optimized_actor_material_mips.clear();
+    s->owner->optimized_actor_material_valid = false;
+    s->owner->optimized_actor_material_checked = true;
+    if (s->owner->gl_actor_material_texture != 0) {
+      glDeleteTextures(1, &s->owner->gl_actor_material_texture);
+      s->owner->gl_actor_material_texture = 0;
+    }
     s->owner->gl_dirty = true;
   }
   return S_OK;
@@ -14613,6 +14828,13 @@ HRESULT WydD3D9Texture_UnlockRect(IDirect3DTexture9* texture, UINT level) {
   tex->optimized_hd_mips.clear();
   tex->optimized_hd_valid = false;
   tex->optimized_hd_checked = true;
+  tex->optimized_actor_material_mips.clear();
+  tex->optimized_actor_material_valid = false;
+  tex->optimized_actor_material_checked = true;
+  if (tex->gl_actor_material_texture != 0) {
+    glDeleteTextures(1, &tex->gl_actor_material_texture);
+    tex->gl_actor_material_texture = 0;
+  }
   tex->gl_dirty = true;
   return S_OK;
 }

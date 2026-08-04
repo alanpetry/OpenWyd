@@ -92,6 +92,8 @@ v769ClientRelease/Mesh/KK01bon@/Mesh/KK01bon
 # the experiment.
 webclient/client-wasm/assets/optimized-hd/**/*.owhd@/OptimizedHD/
 webclient/client-wasm/assets/optimized-hd/generated-manifest.json@/OptimizedHD/generated-manifest.json
+webclient/client-wasm/assets/optimized-materials/**/*.ownr@/OptimizedMaterials/
+webclient/client-wasm/assets/optimized-materials/generated-manifest.json@/OptimizedMaterials/generated-manifest.json
 
 # Sound effects are retained in the synchronous filesystem. MP3 music is
 # streamed from the same origin on demand and must not block initial startup.

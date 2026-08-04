@@ -1,0 +1,11 @@
+{
+  "entries": [
+    { "approved": true, "source": "Mesh/ch010141.wys", "normalStrength": 4.2 },
+    { "approved": true, "source": "Mesh/ch010241.wys", "normalStrength": 4.2 },
+    { "approved": true, "source": "Mesh/ch010346.wys", "normalStrength": 3.8 },
+    { "approved": true, "source": "Mesh/ch010446.wys", "normalStrength": 3.8 },
+    { "approved": true, "source": "Mesh/ch010546.wys", "normalStrength": 3.4 },
+    { "approved": true, "source": "Mesh/ch010646.wys", "normalStrength": 3.4 }
+  ],
+  "schemaVersion": 1
+}

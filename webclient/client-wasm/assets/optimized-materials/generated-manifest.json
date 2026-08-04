@@ -1,0 +1,84 @@
+{
+  "format": "OWNRv1",
+  "generated": [
+    {
+      "mipCount": 9,
+      "normalStrength": 4.2,
+      "output": "webclient/client-wasm/assets/optimized-materials/Mesh/ch010141.wys.ownr",
+      "outputSha256": "0790f6b4a11949a52cb184f520a51749691dba99c515d4603fad497be8987632",
+      "source": "Mesh/ch010141.wys",
+      "sourceFnv1a64": "2f4dc89b50062867",
+      "sourceSha256": "dfd15499dc6fd0ce94415bec5460b1b8b5df7e738e9b0a79cb277193eb506002",
+      "sourceSize": [
+        256,
+        256
+      ]
+    },
+    {
+      "mipCount": 9,
+      "normalStrength": 4.2,
+      "output": "webclient/client-wasm/assets/optimized-materials/Mesh/ch010241.wys.ownr",
+      "outputSha256": "02cdc4256c6bb640e44f9ce9eead413e1804b2f630487badaa258bab275cf00d",
+      "source": "Mesh/ch010241.wys",
+      "sourceFnv1a64": "516a2236d14f4718",
+      "sourceSha256": "03ea19c7df1c9d0686b03a663a1784426808f59d6407c7d31df9112cf376acd9",
+      "sourceSize": [
+        256,
+        256
+      ]
+    },
+    {
+      "mipCount": 9,
+      "normalStrength": 3.8,
+      "output": "webclient/client-wasm/assets/optimized-materials/Mesh/ch010346.wys.ownr",
+      "outputSha256": "6d71628489008629d97d11713dc62c8e4be6642b0841ebfb6cd4e6ef62b33835",
+      "source": "Mesh/ch010346.wys",
+      "sourceFnv1a64": "68d08ef07c395306",
+      "sourceSha256": "719dcba8a10cb37b8e948c896d8824fc0771ce5d7e67c96d9651af7136d04ad9",
+      "sourceSize": [
+        256,
+        256
+      ]
+    },
+    {
+      "mipCount": 9,
+      "normalStrength": 3.8,
+      "output": "webclient/client-wasm/assets/optimized-materials/Mesh/ch010446.wys.ownr",
+      "outputSha256": "ee7e69cb8c68f85d28dcfb0c8d679e318d3692f77dcf416650cf3a0199fced39",
+      "source": "Mesh/ch010446.wys",
+      "sourceFnv1a64": "4b7310e288d0cf2f",
+      "sourceSha256": "4d38bba43c7c6ea6351e99aefb1cdbc2f4cd9b4c193dc2e6c3031c0a7da1c4ae",
+      "sourceSize": [
+        256,
+        256
+      ]
+    },
+    {
+      "mipCount": 8,
+      "normalStrength": 3.4,
+      "output": "webclient/client-wasm/assets/optimized-materials/Mesh/ch010546.wys.ownr",
+      "outputSha256": "38c091b3ea91824b57fcb3efb5c4db796ac33409d230ef09f535721c989de87b",
+      "source": "Mesh/ch010546.wys",
+      "sourceFnv1a64": "26f6bc71f70fc6c5",
+      "sourceSha256": "84f8ea516eed3d08935417b38406c65eae485d31f214a979e9528d75d30bf5bf",
+      "sourceSize": [
+        128,
+        128
+      ]
+    },
+    {
+      "mipCount": 8,
+      "normalStrength": 3.4,
+      "output": "webclient/client-wasm/assets/optimized-materials/Mesh/ch010646.wys.ownr",
+      "outputSha256": "bfd7a8ff9074d12d7e40e0703bd36eca0de8bf3fe59832510e5ba203157b0fb7",
+      "source": "Mesh/ch010646.wys",
+      "sourceFnv1a64": "56cc1c4d2e7f5f21",
+      "sourceSha256": "7c5c0475b72a70af9629599f914f50a077218e09707909010dbd6cd2a96758d9",
+      "sourceSize": [
+        128,
+        128
+      ]
+    }
+  ],
+  "schemaVersion": 1
+}
