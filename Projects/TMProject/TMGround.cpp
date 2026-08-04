@@ -2843,6 +2843,10 @@ int TMGround::Render()
     const bool useLegacyTerrainLod = true;
 #endif
     int nTickX = 1, nTickY = 1;
+#if defined(__EMSCRIPTEN__)
+    if (OpenWydNativeRendererEnabled())
+        wyd_d3d9_native_terrain_batch_begin();
+#endif
     for (int nY = nMinY; nY < nMaxY; ++nY)
     {
         if (nY >= 0 && nY <= 63)
@@ -3272,6 +3276,10 @@ int TMGround::Render()
             }
         }
     }
+#if defined(__EMSCRIPTEN__)
+    if (OpenWydNativeRendererEnabled())
+        wyd_d3d9_native_terrain_batch_end();
+#endif
 
     if (m_dwServertime - m_dwLastEffectTime > 2000)
         m_dwLastEffectTime = m_dwServertime;

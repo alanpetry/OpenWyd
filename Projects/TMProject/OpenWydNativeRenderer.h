@@ -128,6 +128,13 @@ extern "C"
 	unsigned int wyd_native_renderer_buffer_uploads();
 	unsigned int wyd_native_renderer_buffer_upload_bytes_low();
 	unsigned int wyd_native_renderer_resident_draws();
+	void wyd_d3d9_native_terrain_batch_begin();
+	void wyd_d3d9_native_terrain_batch_end();
+	void wyd_d3d9_set_native_terrain_batch_enabled(unsigned int enabled);
+	unsigned int wyd_d3d9_native_terrain_batch_enabled();
+	unsigned int wyd_d3d9_native_terrain_batch_quads();
+	unsigned int wyd_d3d9_native_terrain_gpu_batches();
+	unsigned int wyd_d3d9_native_terrain_uploaded_vertices();
 	unsigned int wyd_native_renderer_command_pass(unsigned int index);
 	unsigned int wyd_native_renderer_command_fvf(unsigned int index);
 	unsigned int wyd_native_renderer_command_vs_hash_low(unsigned int index);

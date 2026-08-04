@@ -6402,6 +6402,16 @@ struct WasmNativeTerrainProgram {
   bool failed = false;
 };
 
+struct WasmNativeTerrainBatch {
+  std::vector<uint8_t> vertices;
+  uint64_t queued_quads = 0;
+  uint64_t gpu_batches = 0;
+  uint64_t uploaded_vertices = 0;
+  bool enabled = true;
+  bool active = false;
+  bool flushing = false;
+};
+
 struct WasmNativeColorProgram {
   GLuint program = 0;
   std::array<GLuint, 3> vbo{};
@@ -6448,6 +6458,7 @@ struct Compare3DState {
 WasmFFPProgram g_ffp_program;
 WasmNativeActorProgram g_native_actor_program;
 WasmNativeTerrainProgram g_native_terrain_program;
+WasmNativeTerrainBatch g_native_terrain_batch;
 WasmNativeColorProgram g_native_color_program;
 WasmFixedFunctionState g_ffp_state;
 Compare3DState g_compare_3d_state;
@@ -13234,7 +13245,9 @@ bool TryDrawNativeTerrainUP(
     UINT stride,
     DWORD fvf) {
   if (!OpenWydNativeRendererEnabled() || primitive_type != D3DPT_TRIANGLESTRIP ||
-      vertex_count != 4u || !vertex_data || stride != 44u || fvf != 594u ||
+      vertex_count < 4u ||
+      (!g_native_terrain_batch.flushing && vertex_count != 4u) ||
+      !vertex_data || stride != 44u || fvf != 594u ||
       g_active_vs_hash != 0 || g_active_ps_hash != 0 ||
       !EnsureNativeTerrainProgram()) {
     return false;
@@ -13261,6 +13274,27 @@ bool TryDrawNativeTerrainUP(
        color_op1 != D3DTOP_MODULATE && color_op1 != D3DTOP_MODULATE2X &&
        color_op1 != D3DTOP_ADD)) {
     return false;
+  }
+
+  if (g_native_terrain_batch.active && !g_native_terrain_batch.flushing) {
+    const auto* source = static_cast<const uint8_t*>(vertex_data);
+    auto& queued = g_native_terrain_batch.vertices;
+    if (queued.empty()) {
+      queued.insert(queued.end(), source, source + 4u * stride);
+    } else {
+      // Preserve each original four-vertex triangle strip. Two duplicated
+      // vertices join adjacent strips without producing visible triangles.
+      // The resulting strip has exactly the same winding as every DX9 quad.
+      std::array<uint8_t, 44> previous_last{};
+      std::memcpy(
+          previous_last.data(), queued.data() + queued.size() - stride, stride);
+      queued.insert(
+          queued.end(), previous_last.begin(), previous_last.end());
+      queued.insert(queued.end(), source, source + stride);
+      queued.insert(queued.end(), source, source + 4u * stride);
+    }
+    g_native_terrain_batch.queued_quads += 1u;
+    return true;
   }
 
   std::array<GLint, 8> light_types{};
@@ -13448,6 +13482,44 @@ bool TryDrawNativeTerrainUP(
   g_ffp_program.vertex_input_bound = false;
   g_ffp_program.index_buffer_bound = false;
   return draw_error == GL_NO_ERROR;
+}
+
+bool NativeTerrainBatchHasPendingVertices() {
+  return !g_native_terrain_batch.vertices.empty();
+}
+
+bool IsNativeTerrainBatchShape(
+    D3DPRIMITIVETYPE primitive_type,
+    UINT vertex_count,
+    const void* vertex_data,
+    UINT stride,
+    DWORD fvf) {
+  return primitive_type == D3DPT_TRIANGLESTRIP && vertex_count == 4u &&
+      vertex_data && stride == 44u && fvf == 594u &&
+      g_active_vs_hash == 0u && g_active_ps_hash == 0u;
+}
+
+bool FlushNativeTerrainBatch() {
+  auto& batch = g_native_terrain_batch;
+  if (batch.vertices.empty()) return true;
+  if (batch.flushing) return false;
+
+  batch.flushing = true;
+  const UINT vertex_count =
+      static_cast<UINT>(batch.vertices.size() / 44u);
+  const bool drawn = TryDrawNativeTerrainUP(
+      D3DPT_TRIANGLESTRIP,
+      vertex_count,
+      batch.vertices.data(),
+      44u,
+      594u);
+  batch.flushing = false;
+  if (drawn) {
+    batch.gpu_batches += 1u;
+    batch.uploaded_vertices += vertex_count;
+  }
+  batch.vertices.clear();
+  return drawn;
 }
 
 bool ConfigureNativeFixedObjectState(
@@ -14640,6 +14712,39 @@ extern "C" uint32_t wyd_native_renderer_resident_draws() {
   return static_cast<uint32_t>(g_native_resident_draws);
 }
 
+extern "C" void wyd_d3d9_native_terrain_batch_begin() {
+  FlushNativeTerrainBatch();
+  g_native_terrain_batch.active =
+      g_native_terrain_batch.enabled && OpenWydNativeRendererEnabled();
+}
+
+extern "C" void wyd_d3d9_native_terrain_batch_end() {
+  FlushNativeTerrainBatch();
+  g_native_terrain_batch.active = false;
+}
+
+extern "C" void wyd_d3d9_set_native_terrain_batch_enabled(uint32_t enabled) {
+  FlushNativeTerrainBatch();
+  g_native_terrain_batch.enabled = enabled != 0u;
+  if (!g_native_terrain_batch.enabled) g_native_terrain_batch.active = false;
+}
+
+extern "C" uint32_t wyd_d3d9_native_terrain_batch_enabled() {
+  return g_native_terrain_batch.enabled ? 1u : 0u;
+}
+
+extern "C" uint32_t wyd_d3d9_native_terrain_batch_quads() {
+  return static_cast<uint32_t>(g_native_terrain_batch.queued_quads);
+}
+
+extern "C" uint32_t wyd_d3d9_native_terrain_gpu_batches() {
+  return static_cast<uint32_t>(g_native_terrain_batch.gpu_batches);
+}
+
+extern "C" uint32_t wyd_d3d9_native_terrain_uploaded_vertices() {
+  return static_cast<uint32_t>(g_native_terrain_batch.uploaded_vertices);
+}
+
 extern "C" uint32_t wyd_native_renderer_actor_failure_reason() {
   return g_native_actor_failure_reason;
 }
@@ -14731,6 +14836,7 @@ HRESULT WydD3D9Device_SetTexture(IDirect3DDevice9*, DWORD stage, IDirect3DBaseTe
   }
   auto& slot = g_ffp_state.textures[stage];
   if (slot == texture) return S_OK;
+  FlushNativeTerrainBatch();
   if (slot) slot->Release();
   slot = texture;
   if (slot) slot->AddRef();
@@ -14751,6 +14857,8 @@ HRESULT WydD3D9Device_SetTextureStageState(
   }
   const int idx = static_cast<int>(type);
   if (idx >= 0 && idx < static_cast<int>(g_ffp_state.tex_stage[stage].size())) {
+    if (g_ffp_state.tex_stage[stage][idx] == value) return S_OK;
+    FlushNativeTerrainBatch();
     g_ffp_state.tex_stage[stage][idx] = value;
   }
   return S_OK;
@@ -14761,6 +14869,8 @@ HRESULT WydD3D9Device_SetSamplerState(IDirect3DDevice9*, DWORD sampler, D3DSAMPL
   if (sampler >= kMaxTextureStages) return D3DERR_INVALIDCALL;
   const int idx = static_cast<int>(type);
   if (idx >= 0 && idx < static_cast<int>(g_ffp_state.sampler[sampler].size())) {
+    if (g_ffp_state.sampler[sampler][idx] == value) return S_OK;
+    FlushNativeTerrainBatch();
     g_ffp_state.sampler[sampler][idx] = value;
   }
   return S_OK;
@@ -14768,6 +14878,10 @@ HRESULT WydD3D9Device_SetSamplerState(IDirect3DDevice9*, DWORD sampler, D3DSAMPL
 
 HRESULT WydD3D9Device_SetFVF(IDirect3DDevice9*, DWORD fvf) {
   EnsureFFPStateInitialized();
+  if (g_ffp_state.current_fvf != fvf || g_ffp_state.vertex_decl ||
+      g_ffp_state.vertex_shader) {
+    FlushNativeTerrainBatch();
+  }
   if (g_ffp_state.vertex_decl) {
     g_ffp_state.vertex_decl->Release();
     g_ffp_state.vertex_decl = nullptr;
@@ -14952,6 +15066,16 @@ HRESULT WydD3D9Device_DrawPrimitiveUP(
   if (ShouldSkipFVFDraw(fvf)) return S_OK;
   const UINT stride = EffectiveStride(fvf, vertex_stream_zero_stride);
   if (stride == 0) return D3DERR_INVALIDCALL;
+
+  if (NativeTerrainBatchHasPendingVertices() &&
+      !IsNativeTerrainBatchShape(
+          primitive_type,
+          vertex_count,
+          vertex_stream_zero_data,
+          stride,
+          fvf)) {
+    FlushNativeTerrainBatch();
+  }
 
   if (TryDrawNativeTerrainUP(
           primitive_type,

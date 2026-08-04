@@ -19,6 +19,7 @@ function parseArgs(argv) {
     warmupTicks: 60,
     samples: 10,
     ticksPerSample: 45,
+    compareTerrainBatch: false,
     report: "webclient/client-wasm/build/reports/field-perf-probe.json",
     screenshot: "webclient/client-wasm/build/reports/field-perf-probe.png",
   };
@@ -29,6 +30,7 @@ function parseArgs(argv) {
     else if (arg === "--warmup-ticks" && argv[i + 1]) opts.warmupTicks = Number.parseInt(argv[++i], 10) || opts.warmupTicks;
     else if (arg === "--samples" && argv[i + 1]) opts.samples = Number.parseInt(argv[++i], 10) || opts.samples;
     else if (arg === "--ticks-per-sample" && argv[i + 1]) opts.ticksPerSample = Number.parseInt(argv[++i], 10) || opts.ticksPerSample;
+    else if (arg === "--compare-terrain-batch") opts.compareTerrainBatch = true;
     else if (arg === "--tick-ms" && argv[i + 1]) opts.tickMs = Number.parseInt(argv[++i], 10) || 0;
     else if (arg === "--report" && argv[i + 1]) opts.report = argv[++i];
     else if (arg === "--screenshot" && argv[i + 1]) opts.screenshot = argv[++i];
@@ -39,6 +41,7 @@ function parseArgs(argv) {
 function harnessUrl(opts) {
   const url = new URL(opts.url);
   url.searchParams.set("mode", "play");
+  url.searchParams.set("renderer", "native-webgl2");
   url.searchParams.set("state", "0");
   url.searchParams.set("logical", `${opts.logical.width}x${opts.logical.height}`);
   url.searchParams.set("layout", opts.layout);
@@ -63,6 +66,11 @@ async function tickAndRead(page, count, tickMs) {
     const M = window.Module || {};
     const call = (name, ...args) => (typeof M[name] === "function" ? M[name](...args) : null);
     if (typeof M._wyd_d3d9_reset_debug_counters === "function") M._wyd_d3d9_reset_debug_counters();
+    const terrainBatchStart = {
+      quads: call("_wyd_d3d9_native_terrain_batch_quads") || 0,
+      batches: call("_wyd_d3d9_native_terrain_gpu_batches") || 0,
+      vertices: call("_wyd_d3d9_native_terrain_uploaded_vertices") || 0,
+    };
     const start = performance.now();
     for (let i = 0; i < tickCount; i += 1) {
       if (tickDelta > 0 && typeof M._wyd_debug_advance_fake_time === "function") {
@@ -106,6 +114,13 @@ async function tickAndRead(page, count, tickMs) {
           nativeEnabled: call("_wyd_native_renderer_enabled"),
           nativeCommands: call("_wyd_native_renderer_last_command_count"),
           nativeFallbacks: call("_wyd_native_renderer_last_fallback_draws"),
+          terrainBatchEnabled: call("_wyd_d3d9_native_terrain_batch_enabled"),
+          terrainBatchQuads:
+            (call("_wyd_d3d9_native_terrain_batch_quads") || 0) - terrainBatchStart.quads,
+          terrainGpuBatches:
+            (call("_wyd_d3d9_native_terrain_gpu_batches") || 0) - terrainBatchStart.batches,
+          terrainUploadedVertices:
+            (call("_wyd_d3d9_native_terrain_uploaded_vertices") || 0) - terrainBatchStart.vertices,
         },
         total: call("_wyd_d3d9_draw_calls"),
         primitives: call("_wyd_d3d9_primitives"),
@@ -214,10 +229,16 @@ try {
   result.warmup = await tickAndRead(page, opts.warmupTicks, opts.tickMs);
 
   for (let i = 0; i < opts.samples; i += 1) {
+    const terrainBatchEnabled = opts.compareTerrainBatch
+      ? [0, 1, 1, 0][i % 4]
+      : 1;
+    await page.evaluate((enabled) => {
+      Module._wyd_d3d9_set_native_terrain_batch_enabled(enabled);
+    }, terrainBatchEnabled);
     const click = await chooseTopClick(page);
     const pagePoint = await clickLogical(page, click.logicalX, click.logicalY);
     const metrics = await tickAndRead(page, opts.ticksPerSample, opts.tickMs);
-    result.samples.push({ index: i, click, pagePoint, metrics });
+    result.samples.push({ index: i, terrainBatchEnabled, click, pagePoint, metrics });
   }
 
   await page.locator("#canvas").screenshot({ path: path.resolve(REPO_ROOT, opts.screenshot) });
@@ -242,6 +263,7 @@ console.log(JSON.stringify({
   warmup: result.warmup,
   samples: result.samples.map((sample) => ({
     index: sample.index,
+    terrainBatchEnabled: sample.terrainBatchEnabled,
     click: sample.click,
     avgTickMs: sample.metrics.avgTickMs,
     position: sample.metrics.position,

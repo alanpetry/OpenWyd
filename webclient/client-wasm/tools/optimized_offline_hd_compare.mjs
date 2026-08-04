@@ -24,6 +24,10 @@ const scenarioFrame = Number.parseInt(
   process.env.OPENWYD_OFFLINE_HD_SCENARIO_FRAME || "0",
   10,
 );
+const terrainBatchEnabled =
+  process.env.OPENWYD_OFFLINE_HD_TERRAIN_BATCH !== "0";
+const compareTerrainBatch =
+  process.env.OPENWYD_OFFLINE_HD_COMPARE_TERRAIN_BATCH === "1";
 const scenarioBytes = scenarioPath ? [...fs.readFileSync(scenarioPath)] : null;
 const profileDir = process.env.OPENWYD_OFFLINE_HD_PROFILE
   ? path.resolve(process.env.OPENWYD_OFFLINE_HD_PROFILE)
@@ -47,7 +51,7 @@ const context = await chromium.launchPersistentContext(profileDir, {
 });
 for (const page of context.pages()) await page.close();
 
-async function capture(label, enabled) {
+async function capture(label, enabled, batchEnabled = terrainBatchEnabled) {
   const page = await context.newPage();
   const errors = [];
   page.on("console", message => {
@@ -71,13 +75,21 @@ async function capture(label, enabled) {
   })) url.searchParams.set(key, value);
   await page.goto(url.toString(), { waitUntil: "load", timeout: 240000 });
   await page.waitForFunction(() => window.__runtimeReady === true, null, { timeout: 240000 });
-  const telemetry = await page.evaluate(({ flag, scenarioBytes, scenarioFrame }) => {
+  const telemetry = await page.evaluate(({
+    flag,
+    scenarioBytes,
+    scenarioFrame,
+    terrainBatchEnabled,
+  }) => {
     window.stopAutoTick?.();
     document.body.classList.remove("loading");
     document.querySelector(".display-controls")?.style.setProperty("display", "none", "important");
     Module.print = () => {};
     Module.printErr = () => {};
     Module._wyd_d3d9_set_optimized_offline_hd_enabled(flag);
+    Module._wyd_d3d9_set_native_terrain_batch_enabled(
+      terrainBatchEnabled ? 1 : 0,
+    );
     Module._wyd_debug_set_fake_time?.(0);
     Module._wyd_compare_random_arm?.(0x4f50454e);
     if (Module._wyd_boot_client(0) !== 1) throw new Error("boot failed");
@@ -121,6 +133,10 @@ async function capture(label, enabled) {
       ),
       nativeCommands: Module._wyd_native_renderer_last_command_count(),
       nativeFallbacks: Module._wyd_native_renderer_last_fallback_draws(),
+      terrainBatchEnabled: Module._wyd_d3d9_native_terrain_batch_enabled(),
+      terrainBatchQuads: Module._wyd_d3d9_native_terrain_batch_quads(),
+      terrainGpuBatches: Module._wyd_d3d9_native_terrain_gpu_batches(),
+      terrainUploadedVertices: Module._wyd_d3d9_native_terrain_uploaded_vertices(),
       glErrors: Module._wyd_d3d9_gl_error_total(),
       frameTime: Module._wyd_debug_get_time(),
       camera: [
@@ -135,6 +151,7 @@ async function capture(label, enabled) {
     flag: enabled ? 1 : 0,
     scenarioBytes,
     scenarioFrame,
+    terrainBatchEnabled: batchEnabled,
   });
   const full = path.join(outputDir, `${label}-full.png`);
   await page.locator("#canvas").screenshot({ path: full });
@@ -147,18 +164,29 @@ async function capture(label, enabled) {
 }
 
 try {
-  result.captures.off = await capture("offline-hd-off", false);
-  result.captures.on = await capture("offline-hd-on", true);
+  result.captures.off = compareTerrainBatch
+    ? await capture("terrain-batch-off", true, false)
+    : await capture("offline-hd-off", false);
+  result.captures.on = compareTerrainBatch
+    ? await capture("terrain-batch-on", true, true)
+    : await capture("offline-hd-on", true);
   const off = result.captures.off.telemetry;
   const on = result.captures.on.telemetry;
-  result.ok = result.errors.length === 0 &&
-    off.enabled === 0 && off.loaded === 0 &&
-    on.enabled === 1 && on.loaded > 0 && on.rejected === 0 &&
-    on.physicalPixels === on.sourcePixels * 16 &&
-    off.glErrors === 0 && on.glErrors === 0 &&
-    off.nativeFallbacks === 0 && on.nativeFallbacks === 0 &&
-    off.frameTime === on.frameTime &&
-    JSON.stringify(off.camera) === JSON.stringify(on.camera);
+  const commonChecks = result.errors.length === 0 &&
+      off.glErrors === 0 && on.glErrors === 0 &&
+      off.nativeFallbacks === 0 && on.nativeFallbacks === 0 &&
+      off.frameTime === on.frameTime &&
+      JSON.stringify(off.camera) === JSON.stringify(on.camera);
+  result.ok = compareTerrainBatch
+    ? commonChecks &&
+      off.enabled === 1 && on.enabled === 1 &&
+      off.loaded > 0 && on.loaded === off.loaded &&
+      off.terrainBatchEnabled === 0 && off.terrainBatchQuads === 0 &&
+      on.terrainBatchEnabled === 1 && on.terrainBatchQuads > 0
+    : commonChecks &&
+      off.enabled === 0 && off.loaded === 0 &&
+      on.enabled === 1 && on.loaded > 0 && on.rejected === 0 &&
+      on.physicalPixels === on.sourcePixels * 16;
 } catch (error) {
   result.errors.push(error?.stack || error?.message || String(error));
 } finally {
