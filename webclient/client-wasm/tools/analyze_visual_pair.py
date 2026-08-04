@@ -71,7 +71,7 @@ def make_evidence(
     candidate: Image.Image,
     output: Path,
     labels: tuple[str, str],
-) -> None:
+) -> Path:
     reference = reference.convert("RGB")
     candidate = candidate.convert("RGB")
     width, height = reference.size
@@ -88,22 +88,26 @@ def make_evidence(
         (width // 2 - 90, height // 2 - 100, width // 2 + 90, height // 2 + 120),
         (width // 2 - 210, height - 300, width // 2 + 210, height - 120),
     ]
-    crop_width = 420
-    crop_height = 250
+    crop_width = 540
+    crop_height = 660
     detail = Image.new("RGB", (crop_width * 2, crop_height * len(crops)), "#111111")
     for index, box in enumerate(crops):
         left = reference.crop(box)
         right = candidate.crop(box)
-        left.thumbnail((crop_width, crop_height), Image.Resampling.NEAREST)
-        right.thumbnail((crop_width, crop_height), Image.Resampling.NEAREST)
+        left = left.resize((crop_width, crop_height), Image.Resampling.NEAREST)
+        right = right.resize((crop_width, crop_height), Image.Resampling.NEAREST)
         detail.paste(left, (0, index * crop_height))
         detail.paste(right, (crop_width, index * crop_height))
+
+    detail_path = output.with_name("inspection-crops.png")
+    detail.save(detail_path, optimize=True)
 
     combined = Image.new("RGB", (canvas.width, canvas.height + detail.height), "#111111")
     combined.paste(canvas, (0, 0))
     combined.paste(detail, ((canvas.width - detail.width) // 2, canvas.height))
     output.parent.mkdir(parents=True, exist_ok=True)
     combined.save(output, optimize=True)
+    return detail_path
 
 
 def main() -> int:
@@ -157,7 +161,7 @@ def main() -> int:
         "localRangeViolations": local_range_violations(reference, candidate),
     }
     evidence = output_dir / "side-by-side.png"
-    make_evidence(
+    detail = make_evidence(
         reference,
         candidate,
         evidence,
@@ -166,7 +170,12 @@ def main() -> int:
     (output_dir / "quality-metrics.json").write_text(
         json.dumps(metrics, indent=2) + "\n", encoding="utf-8"
     )
-    print(json.dumps({"ok": True, "metrics": metrics, "evidence": str(evidence)}, indent=2))
+    print(json.dumps({
+        "ok": True,
+        "metrics": metrics,
+        "evidence": str(evidence),
+        "inspectionCrops": str(detail),
+    }, indent=2))
     return 0
 
 

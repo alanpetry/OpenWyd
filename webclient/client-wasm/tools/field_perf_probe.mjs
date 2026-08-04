@@ -20,6 +20,7 @@ function parseArgs(argv) {
     samples: 10,
     ticksPerSample: 45,
     compareTerrainBatch: false,
+    actorMaterials: true,
     report: "webclient/client-wasm/build/reports/field-perf-probe.json",
     screenshot: "webclient/client-wasm/build/reports/field-perf-probe.png",
   };
@@ -31,6 +32,8 @@ function parseArgs(argv) {
     else if (arg === "--samples" && argv[i + 1]) opts.samples = Number.parseInt(argv[++i], 10) || opts.samples;
     else if (arg === "--ticks-per-sample" && argv[i + 1]) opts.ticksPerSample = Number.parseInt(argv[++i], 10) || opts.ticksPerSample;
     else if (arg === "--compare-terrain-batch") opts.compareTerrainBatch = true;
+    else if (arg === "--actor-materials") opts.actorMaterials = true;
+    else if (arg === "--no-actor-materials") opts.actorMaterials = false;
     else if (arg === "--tick-ms" && argv[i + 1]) opts.tickMs = Number.parseInt(argv[++i], 10) || 0;
     else if (arg === "--report" && argv[i + 1]) opts.report = argv[++i];
     else if (arg === "--screenshot" && argv[i + 1]) opts.screenshot = argv[++i];
@@ -121,6 +124,9 @@ async function tickAndRead(page, count, tickMs) {
             (call("_wyd_d3d9_native_terrain_gpu_batches") || 0) - terrainBatchStart.batches,
           terrainUploadedVertices:
             (call("_wyd_d3d9_native_terrain_uploaded_vertices") || 0) - terrainBatchStart.vertices,
+          actorMaterialsEnabled: call("_wyd_d3d9_optimized_actor_materials_enabled"),
+          actorMaterialsLoaded: call("_wyd_d3d9_optimized_actor_materials_loaded"),
+          actorMaterialsRejected: call("_wyd_d3d9_optimized_actor_materials_rejected"),
         },
         total: call("_wyd_d3d9_draw_calls"),
         primitives: call("_wyd_d3d9_primitives"),
@@ -208,10 +214,11 @@ const result = {
 };
 
 try {
-  await page.goto(result.url, { waitUntil: "load", timeout: 30000 });
+  await page.goto(result.url, { waitUntil: "load", timeout: 240000 });
   await page.waitForFunction(
     () => window.__runtimeReady === true || /runtime initialized/.test(document.getElementById("log")?.textContent || ""),
-    { timeout: 30000 },
+    null,
+    { timeout: 240000 },
   );
   await page.evaluate(() => {
     if (typeof window.stopAutoTick === "function") window.stopAutoTick();
@@ -221,7 +228,10 @@ try {
       Module.printErr = () => {};
     }
   });
-  result.boot = await page.evaluate(() => Module._wyd_boot_client(0));
+  result.boot = await page.evaluate((actorMaterials) => {
+    Module._wyd_d3d9_set_optimized_actor_materials_enabled(actorMaterials ? 1 : 0);
+    return Module._wyd_boot_client(0);
+  }, opts.actorMaterials);
   await page.evaluate(() => {
     Module._wyd_set_field_mode(1);
     Module._wyd_set_game_state(0);
