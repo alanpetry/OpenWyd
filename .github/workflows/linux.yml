@@ -8,24 +8,26 @@ permissions:
 
 jobs:
   login:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
 
+      - name: Prepare the browser test
+        working-directory: webclient
+        run: |
+          npm ci
+          chrome="$(command -v google-chrome)"
+          "$chrome" --version
+          echo "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=$chrome" >> "$GITHUB_ENV"
+
       - name: Build and start the four services
         run: |
           docker compose config --quiet
           docker compose up --build --wait --wait-timeout 180
           docker compose ps
-
-      - name: Install Chromium
-        working-directory: webclient
-        run: |
-          npm ci
-          npx playwright install --with-deps chromium --only-shell
 
       - name: Verify the client can log in through Nginx, wsproxy, TMSrv and DBSrv
         run: |

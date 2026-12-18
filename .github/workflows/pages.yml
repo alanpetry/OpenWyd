@@ -8,6 +8,8 @@ on:
       - SECURITY.md
       - docs/**
       - .github/workflows/linux.yml
+      - webclient/package.json
+      - webclient/package-lock.json
   workflow_dispatch:
 
 permissions:
