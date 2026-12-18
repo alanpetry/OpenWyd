@@ -7,6 +7,7 @@ on:
       - README.md
       - SECURITY.md
       - docs/**
+      - .github/workflows/linux.yml
   workflow_dispatch:
 
 permissions:

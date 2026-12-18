@@ -1,0 +1,45 @@
+name: Linux · Docker Compose
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  login:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Build and start the four services
+        run: |
+          docker compose config --quiet
+          docker compose up --build --wait --wait-timeout 180
+          docker compose ps
+
+      - name: Install Chromium
+        working-directory: webclient
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium --only-shell
+
+      - name: Verify the client can log in through Nginx, wsproxy, TMSrv and DBSrv
+        run: |
+          # The probe includes temporary session credentials. Log only diagnostics.
+          result="$RUNNER_TEMP/login.json"
+          code=0
+          node webclient/client-wasm/tools/playwright_live_login_smoke.mjs \
+            --url http://127.0.0.1:8080/ --auto-demo 1 \
+            --profile "$RUNNER_TEMP/profile" --screenshot "$RUNNER_TEMP/client.png" \
+            > "$result" || code=$?
+          jq '{ok, after, display, error, errorCount: (.consoleErrors | length)}' "$result"
+          test "$code" -eq 0
+          jq -e '.ok and .after.socket.bytesSent > 0 and .after.socket.bytesReceived > 0' "$result"
+
+      - name: Stop the isolated test stack
+        if: always()
+        run: docker compose down --volumes
