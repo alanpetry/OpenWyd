@@ -16,7 +16,6 @@ COPY webclient/client-wasm/config/startup-preload-manifest.txt \
     /src/webclient/client-wasm/config/startup-preload-manifest.txt
 COPY webclient/client-wasm/tools/build_wasm_asset_bundle.py \
     webclient/client-wasm/tools/build_gdi_font_atlas.py \
-    webclient/client-wasm/tools/convert_wyt_to_png.py \
     webclient/client-wasm/tools/preload_manifest.py \
     webclient/client-wasm/tools/generate_gdi_font_atlas.cpp \
     /src/webclient/client-wasm/tools/
@@ -29,9 +28,6 @@ RUN --mount=type=cache,id=openwyd-emscripten-system-${TARGETARCH},target=/emsdk/
     --mount=type=cache,id=openwyd-asset-hashes-${TARGETARCH},target=/src/webclient/client-wasm/build/cache \
     python3 webclient/client-wasm/tools/build_wasm_asset_bundle.py \
         --repo-root /src \
-    && python3 webclient/client-wasm/tools/convert_wyt_to_png.py \
-        /src/v769ClientRelease/UI/newtitle.wyt \
-        /src/webclient/client-wasm/build/generated/openwyd_loading.png \
     && find /src/webclient/client-wasm/build/link -type f \
         \( -name 'openwyd_*.data' -o -name 'openwyd_*.js' \) \
         -exec gzip -6 -k -f '{}' \; \
@@ -54,9 +50,6 @@ COPY webclient/client-wasm /src/webclient/client-wasm
 COPY --from=wasm-assets \
     /src/webclient/client-wasm/build/link/ \
     /src/webclient/client-wasm/build/link/
-COPY --from=wasm-assets \
-    /src/webclient/client-wasm/build/generated/openwyd_loading.png \
-    /src/webclient/client-wasm/build/generated/openwyd_loading.png
 
 RUN --mount=type=cache,id=openwyd-wasm-objects-${TARGETARCH},target=/src/webclient/client-wasm/build/obj \
     --mount=type=cache,id=openwyd-emscripten-system-${TARGETARCH},target=/emsdk/upstream/emscripten/cache \
@@ -69,7 +62,6 @@ RUN --mount=type=cache,id=openwyd-wasm-objects-${TARGETARCH},target=/src/webclie
         --link-dir /src/webclient/client-wasm/build/link \
         --out-dir /src/webclient/client-wasm/build/site \
         --max-bytes 2400000000 \
-        --loading-art /src/webclient/client-wasm/build/generated/openwyd_loading.png \
     && find /src/webclient/client-wasm/build/site -type f \
         \( -name '*.wasm' -o -name 'tmproject_startup.*.js' \) \
         -exec gzip -6 -k -f '{}' \; \

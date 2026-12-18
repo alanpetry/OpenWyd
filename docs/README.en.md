@@ -1,53 +1,37 @@
-[![OpenWyd • WebAssembly • WebGL2 • TMSrv](openwyd.svg)](https://alanpetry.github.io/OpenWyd/projeto/)
-
 <p align="center">
-  <a href="https://alanpetry.github.io/OpenWyd/"><strong>▶ Play solo</strong></a>　·　
-  <a href="https://alanpetry.github.io/OpenWyd/projeto/#galeria">Gallery</a>　·　
-  <a href="../README.md">Português</a>
+  <img src="../webclient/client-wasm/assets/openwyd.svg" width="390" alt="OpenWyd">
 </p>
 
-OpenWyd brings the C++ client of *With Your Destiny* from Windows and DirectX to WebAssembly and WebGL2. The [solo build](../Servidor/Solo) runs the client and TMSrv in separate WebAssembly modules in one tab. They exchange game packets in memory.
+[![WYD running in Google Chrome on macOS](media/browser.gif)](https://alanpetry.github.io/OpenWyd/)
 
-[![Battle in the Dungeon](showcase/media/knight.jpg)](https://alanpetry.github.io/OpenWyd/)
+<p align="center">
+  <a href="https://alanpetry.github.io/OpenWyd/"><strong>▶ Try it in your browser</strong></a>
+</p>
 
-## Enter the Field
+**OpenWyd** ports the *With Your Destiny* client to the browser and **TMSrv** and **DBSrv** to Linux. Docker Compose lets you host all three on a single VPS.
 
-Start on the third floor of the Dungeon as **Valen**, a level 200 Celestial TransKnight riding a Red Dragon. Click an enemy to attack. Use **I** to inspect the twelve spare pieces of equipment and mounts, **C** for character stats, and **Solo · Viajar** to visit six destinations. Reload to reset the session.
+## Browser client
 
-| Dungeon | Ice fortress |
-| --- | --- |
-| ![Demon Lord](showcase/media/battle.gif) | ![Berserkers](showcase/media/titan.gif) |
+Emscripten compiles the [C++ client](../Projects/TMProject) to WebAssembly. The [compatibility layer](../webclient/client-wasm/compat) maps Direct3D 9 calls to WebGL 2 and forwards mouse and keyboard events to the game.
 
-The first visit loads roughly 560 MB. A desktop browser with WebGL2, a keyboard and a mouse is recommended. Optimized mode uses the full viewport and keeps UI text at its authored scale. Legacy mode retains the 800 × 600 reference path.
+## Linux servers with Docker
 
-The solo session uses the game's maps, item and skill tables, NPC spawns, combat and movement. Population is limited to the player's surroundings. Accounts, persistence, multiplayer, billing and scheduled wars are outside the demo.
-
-## Development
-
-Activate Emscripten 6.0.0 and run these commands from the project root with Python 3 and Node.js available.
-
-```bash
-python3 webclient/client-wasm/tools/build_wasm_dev.py verify --jobs 4
-python3 Servidor/Solo/build.py
-node Servidor/Solo/test.mjs
-python3 webclient/client-wasm/tools/prepare_pages_site.py --field-preview
-python3 -m http.server 8080 --bind 127.0.0.1 --directory webclient/client-wasm/build/pages
+```text
+Browser ── WebSocket ──▶ Nginx /ws ──▶ wsproxy ── TCP ──▶ TMSrv ──▶ DBSrv
 ```
 
-Visit [the local demo](http://127.0.0.1:8080/). From another terminal, install the webclient dependencies and Chromium to run the [browser smoke test](../webclient/client-wasm/tools/solo_smoke.mjs).
+[TMSrv](../Servidor/Source/Code/TMSrv) handles movement, combat and NPCs. [DBSrv](../Servidor/Source/Code/DBSrv) authenticates accounts and saves characters and guilds to disk. [Compose](../compose.yaml) keeps those files on persistent volumes and the server ports on the internal network.
 
-```bash
-npm ci --prefix webclient
-(cd webclient && npx playwright install chromium)
-node webclient/client-wasm/tools/solo_smoke.mjs
-```
+Run `docker compose up --build -d` at the repository root and open [localhost:8080](http://localhost:8080). Before deploying to a VPS, review the [network and volume configuration](linux-docker.md) and [security notes](../SECURITY.md).
 
-The [comparison tools](../tools/openwyd_compare) coordinate native and WASM clients under controlled inputs and a shared clock on Windows. The [lab](../tools/openwyd_lab) automates runtime captures and performance probes. Reproducible reports with matching native captures are especially helpful for tracking visual differences.
+The [GitHub Pages build](../Servidor/Solo) uses a WebAssembly adaptation of TMSrv so it can run without a VPS.
 
-[Assets](wasm-asset-checklist.md) · [Graphics debugging](graphics-debugging.md) · [Windows servers](windows-server-stack.md) · [Linux and Docker](linux-docker.md) · [Security](../SECURITY.md)
+## Windows client comparison
 
-## Rights and notice
+[OpenWyd Compare](../tools/openwyd_compare) sends the same inputs to both clients and compares frames at matching simulation ticks. [OpenWyd Lab](../tools/openwyd_lab) measures loading time and rendering performance in the browser.
 
-OpenWyd is an independent preservation and interoperability project. WYD, With Your Destiny, the original client code, names, artwork, audio and associated assets remain the property of their respective rightsholders. This project claims no affiliation or endorsement. Historical material is included for research, compatibility and preservation. Contributors are responsible for observing applicable distribution rules.
+[Build and test commands](../README.md#comparação-com-o-cliente-windows) · [Graphics diagnostics](graphics-debugging.md) · [Asset inventory](wasm-asset-checklist.md)
 
-The OpenWyd-authored source changes are intended to be available under GPL-3.0 or later. This grants no rights to third-party game assets. [Cinzel](showcase/fonts/Cinzel-OFL.txt) and [Manrope](showcase/fonts/Manrope-OFL.txt) use the SIL Open Font License.
+---
+
+[Português](../README.md) · [Credits and rights](credits.md)

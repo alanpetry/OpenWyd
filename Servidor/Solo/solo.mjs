@@ -1,9 +1,12 @@
 // The modules have separate heaps. Drain at the tick boundary so client
 // packet handlers can reply without recursively entering the server.
 export async function startSolo(client) {
-  const { default: createTMSrv } = await import("./tmsrv.mjs");
+  const version = new URL(import.meta.url).search;
+  const { default: createTMSrv } = await import("./tmsrv.mjs" + version);
   const server = await createTMSrv({
-    locateFile: name => new URL(name, import.meta.url).href,
+    locateFile: name => new URL(name + version, import.meta.url).href,
+    setStatus: message => client.openwydServerStatus?.(message),
+    onAbort: reason => client.onAbort?.(reason),
   });
   const input = client._wyd_solo_input();
   // STRUCT_MOB followed by the 16 additional skill shortcuts.
@@ -60,7 +63,6 @@ export async function startSolo(client) {
       <small>I · Inventário &nbsp; C · Personagem</small>
       <div id="solo-routes" style="display:grid;gap:5px"></div>
       <small>Recarregue para reiniciar a sessão.</small>
-      <a style="color:#f4e3bd" href="./projeto/" target="_blank" rel="noopener">Conheça o projeto ↗</a>
     </div>`;
   ["Dungeon · Demon Lord", "Deserto · Lugefer", "Submundo · Frenzy", "Gelo · Titã Berserker", "Armia", "Noatum"].forEach((name, index) => {
     const button = document.createElement("button");

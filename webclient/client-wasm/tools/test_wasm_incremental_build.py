@@ -153,6 +153,7 @@ class IncrementalWasmBuildTests(unittest.TestCase):
     def test_indexeddb_cache_is_rewritten_without_retained_chunk_arrays(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             loader = Path(temporary) / "bundle.js"
+            loader.with_suffix(".data").write_bytes(b"test data")
             loader.write_text(
                 """        async function cacheRemotePackage(db, packageName, packageData, packageMeta) {
           var finishedChunks = 0;
@@ -168,6 +169,7 @@ class IncrementalWasmBuildTests(unittest.TestCase):
           processPackageData(await fetchRemotePackage(REMOTE_PACKAGE_NAME, REMOTE_PACKAGE_SIZE));
         }
 
+        Module['setStatus'] && Module['setStatus']('Downloading...');
 """,
                 encoding="utf-8",
             )
@@ -177,9 +179,12 @@ class IncrementalWasmBuildTests(unittest.TestCase):
                 "var packageData = new Uint8Array(REMOTE_PACKAGE_SIZE);",
                 source,
             )
-            self.assertIn("await new Promise", source)
+            self.assertIn("await cacheOperation(new Promise", source)
             self.assertIn("packageData.slice(chunkStart, chunkEnd)", source)
-            self.assertIn("await deleteCachedPackage(", source)
+            self.assertIn("Bad cache checksum", source)
+            self.assertIn("openwydSkipCache", source)
+            self.assertEqual(source.count("await fetchRemotePackage("), 1)
+            self.assertEqual(source.count("await processPackageData("), 1)
             self.assertNotIn("finishedChunks", source)
             self.assertNotIn("var chunks = new Array", source)
 

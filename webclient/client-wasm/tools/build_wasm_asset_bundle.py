@@ -79,12 +79,16 @@ def _use_single_buffer_streaming_loader(loader_path: Path) -> None:
         }
         return packageData.buffer;
 """
-    replacement = """        const headers = response.headers;
-        const total = Number(headers.get('Content-Length') || packageSize);
+    replacement = """        // The stream is decoded even when nginx reports a compressed Content-Length.
+        const total = packageSize;
         let loaded = 0;
 
         Module['setStatus'] && Module['setStatus']('Downloading data...');
-        if (!response.body) return response.arrayBuffer();
+        if (!response.body) {
+          const data = await response.arrayBuffer();
+          if (data.byteLength !== packageSize) throw new Error('Incomplete asset download');
+          return data;
+        }
         const reader = response.body.getReader();
         const packageData = new Uint8Array(packageSize);
 
@@ -149,17 +153,34 @@ def _use_bounded_memory_indexeddb_cache(loader_path: Path) -> None:
     )
     fallback_pattern = re.compile(
         r"^        async function preloadFallback\(error\) \{[\s\S]*?"
-        r"^        \}\r?\n\r?\n",
+        r"^        Module\['setStatus'\].*'Downloading\.\.\.'\);",
         re.MULTILINE,
     )
-    cache_replacement = """        async function cacheRemotePackage(db, packageName, packageData, packageMeta) {
+    # Compare each cached block with the build, even if it has the correct length.
+    with loader_path.with_suffix(".data").open("rb") as package:
+        hashes = [hashlib.sha256(block).hexdigest()
+                  for block in iter(lambda: package.read(64 * 1024 * 1024), b"")]
+    cache_replacement = """        const chunkHashes = __HASHES__;
+
+        async function cacheOperation(promise) {
+          let timer;
+          try {
+            return await Promise.race([promise, new Promise((_, reject) => {
+              timer = setTimeout(() => reject(new Error('IndexedDB timeout')), 10000);
+            })]);
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
+        async function cacheRemotePackage(db, packageName, packageData, packageMeta) {
           var chunkCount = Math.ceil(packageData.byteLength / CHUNK_SIZE);
 
           for (var chunkId = 0; chunkId < chunkCount; chunkId++) {
             var chunkStart = chunkId * CHUNK_SIZE;
             var chunkEnd = Math.min(packageData.byteLength, chunkStart + CHUNK_SIZE);
             var chunk = packageData.slice(chunkStart, chunkEnd);
-            await new Promise((resolve, reject) => {
+            await cacheOperation(new Promise((resolve, reject) => {
               var transaction = db.transaction([PACKAGE_STORE_NAME], IDB_RW);
               var packages = transaction.objectStore(PACKAGE_STORE_NAME);
               var request = packages.put(chunk, `package/${packageName}/${chunkId}`);
@@ -167,11 +188,12 @@ def _use_bounded_memory_indexeddb_cache(loader_path: Path) -> None:
               transaction.oncomplete = resolve;
               transaction.onerror = reject;
               transaction.onabort = reject;
-            });
+            }));
+            Module['openwydProgress']?.('write', chunkEnd, packageData.byteLength);
             chunk = undefined;
           }
 
-          await new Promise((resolve, reject) => {
+          await cacheOperation(new Promise((resolve, reject) => {
             var transaction = db.transaction([METADATA_STORE_NAME], IDB_RW);
             var metadata = transaction.objectStore(METADATA_STORE_NAME);
             var request = metadata.put(
@@ -182,37 +204,18 @@ def _use_bounded_memory_indexeddb_cache(loader_path: Path) -> None:
             transaction.oncomplete = resolve;
             transaction.onerror = reject;
             transaction.onabort = reject;
-          });
-          return packageData;
+          }));
         }
 
-        async function deleteCachedPackage(db, packageName, packageMeta) {
-          await new Promise((resolve, reject) => {
-            var transaction = db.transaction(
-              [PACKAGE_STORE_NAME, METADATA_STORE_NAME],
-              IDB_RW
-            );
-            var packages = transaction.objectStore(PACKAGE_STORE_NAME);
-            var metadata = transaction.objectStore(METADATA_STORE_NAME);
-            var chunkCount = Number(packageMeta && packageMeta['chunkCount']) || 0;
-            for (var chunkId = 0; chunkId < chunkCount; chunkId++) {
-              packages.delete(`package/${packageName}/${chunkId}`);
-            }
-            metadata.delete(`metadata/${packageName}`);
-            transaction.oncomplete = resolve;
-            transaction.onerror = reject;
-            transaction.onabort = reject;
-          });
-        }
-
-"""
+""".replace("__HASHES__", json.dumps(hashes))
     fetch_replacement = """        async function fetchCachedPackage(db, packageName, metadata) {
           var chunkCount = metadata['chunkCount'];
+          if (chunkCount !== chunkHashes.length) throw new Error('Incomplete cache metadata');
           var packageData = new Uint8Array(REMOTE_PACKAGE_SIZE);
           var byteOffset = 0;
 
           for (var chunkId = 0; chunkId < chunkCount; chunkId++) {
-            var buffer = await new Promise((resolve, reject) => {
+            var buffer = await cacheOperation(new Promise((resolve, reject) => {
               var transaction = db.transaction([PACKAGE_STORE_NAME], IDB_RO);
               var packages = transaction.objectStore(PACKAGE_STORE_NAME);
               var request = packages.get(`package/${packageName}/${chunkId}`);
@@ -225,13 +228,19 @@ def _use_bounded_memory_indexeddb_cache(loader_path: Path) -> None:
               };
               request.onerror = reject;
               transaction.onabort = reject;
-            });
+            }));
             var chunk = new Uint8Array(buffer);
-            if (byteOffset + chunk.byteLength > packageData.byteLength) {
-              throw new Error(`Cached package exceeded declared size: ${packageName}`);
+            if (chunk.byteLength !== Math.min(CHUNK_SIZE, REMOTE_PACKAGE_SIZE - byteOffset)) {
+              throw new Error('Incomplete cache block');
+            }
+            if (globalThis.crypto?.subtle) {
+              const digest = await crypto.subtle.digest('SHA-256', chunk);
+              const hex = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, '0')).join('');
+              if (hex !== chunkHashes[chunkId]) throw new Error('Bad cache checksum');
             }
             packageData.set(chunk, byteOffset);
             byteOffset += chunk.byteLength;
+            Module['openwydProgress']?.('read', byteOffset, REMOTE_PACKAGE_SIZE);
             chunk = undefined;
             buffer = undefined;
           }
@@ -245,27 +254,38 @@ def _use_bounded_memory_indexeddb_cache(loader_path: Path) -> None:
         }
 
 """
-    fallback_replacement = """        async function preloadFallback(error) {
-          console.warn('Asset cache miss or incomplete entry; repairing it.', error);
-          var packageData = await fetchRemotePackage(REMOTE_PACKAGE_NAME, REMOTE_PACKAGE_SIZE);
-          if (db) {
+    # Keep network and filesystem errors outside the IDB fallback. A mount
+    # failure must never start another download or mount the same files twice.
+    fallback_replacement = """        const key = PACKAGE_PATH + PACKAGE_NAME;
+        let db, data;
+        try {
+          if (!Module['openwydSkipCache']) {
             try {
-              await deleteCachedPackage(db, PACKAGE_PATH + PACKAGE_NAME, pkgMetadata);
-              processPackageData(await cacheRemotePackage(
-                db,
-                PACKAGE_PATH + PACKAGE_NAME,
-                packageData,
-                {uuid:PACKAGE_UUID}
-              ));
-              return;
-            } catch (cacheError) {
-              console.warn('Unable to repair the asset cache; continuing in memory.', cacheError);
+              db = await cacheOperation(openDatabase());
+              const entry = await cacheOperation(checkCachedPackage(db, key));
+              if (entry) data = await fetchCachedPackage(db, key, entry);
+            } catch (error) {
+              console.warn('Cannot restore asset cache', error);
             }
           }
-          processPackageData(packageData);
+          Module['preloadResults'][PACKAGE_NAME] = {fromCache: !!data};
+          if (!data) {
+            data = await fetchRemotePackage(REMOTE_PACKAGE_NAME, REMOTE_PACKAGE_SIZE);
+            if (db) {
+              try {
+                await cacheRemotePackage(db, key, data, {uuid:PACKAGE_UUID});
+              } catch (error) {
+                console.warn('Continuing without asset cache', error);
+              }
+            }
+          }
+        } finally {
+          db?.close();
         }
-
-"""
+        Module['openwydProgress']?.('mount', 0, metadata.files.length);
+        await processPackageData(data);"""
+    source = source.replace("openRequest.onerror = reject;",
+                            "openRequest.onblocked = openRequest.onerror = reject;")
     source, cache_count = cache_pattern.subn(cache_replacement, source)
     source, fetch_count = fetch_pattern.subn(fetch_replacement, source)
     source, fallback_count = fallback_pattern.subn(

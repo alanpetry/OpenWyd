@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="pt-BR">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <link rel="preload" as="image" href="./openwyd_loading.png" fetchpriority="high" />
+  <link rel="preload" as="image" href="./openwyd.svg" fetchpriority="high" />
   <link rel="icon" href="data:," />
   <title>WYD TMProject WASM Startup Harness</title>
   <style>
@@ -221,85 +221,74 @@
       display: none;
       position: absolute;
       inset: 0;
+      z-index: 30;
       flex-direction: column;
       align-items: center;
-      justify-content: flex-end;
-      padding: 0 24px 42px;
-      box-sizing: border-box;
+      justify-content: center;
+      gap: clamp(20px, 6vh, 68px);
       overflow: hidden;
-      background: #070707 url('./openwyd_loading.png') center center / contain no-repeat;
+      background:
+        radial-gradient(ellipse at 50% 45%, #19363d 0, #101f26 32%, #080f16 68%, #04070c);
       color: #f4ead0;
-      font-family: Tahoma, Arial, sans-serif;
-      font-size: 13px;
-      text-align: center;
-      line-height: 1.5;
-      z-index: 10;
+      font: 14px/1.5 system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
     }
-    .loading-overlay::before {
+    body.play.loading .loading-overlay { display: flex; }
+    body.play.loading .display-controls { display: none; }
+    .loading-overlay::before, .loading-overlay::after {
       content: '';
       position: absolute;
-      inset: 0;
-      background:
-        linear-gradient(to bottom, rgba(0, 0, 0, 0.04) 42%, rgba(0, 0, 0, 0.82) 100%),
-        radial-gradient(circle at center, transparent 48%, rgba(0, 0, 0, 0.42) 100%);
+      width: min(82vw, 100vh);
+      aspect-ratio: 1;
+      border-radius: 50%;
+      border: 1px solid #ccad6c29;
+      box-shadow: 0 0 0 8px #07171d44, 0 0 0 9px #dbb5761a, 0 0 90px #45858612;
       pointer-events: none;
+    }
+    .loading-overlay::after {
+      background: repeating-conic-gradient(#e4bf7655 0deg .12deg, transparent .12deg 3deg);
+      mask: radial-gradient(closest-side, transparent 96%, black 96%, black 99%, transparent 99%);
+    }
+    .loading-logo {
+      position: relative;
+      width: min(840px, 93vw, 156vh);
+      height: auto;
+      filter: drop-shadow(0 10px 35px #0007);
     }
     .loading-panel {
       position: relative;
-      width: min(520px, calc(100% - 24px));
-      padding: 13px 18px 11px;
-      box-sizing: border-box;
-      border: 1px solid rgba(204, 166, 100, 0.72);
-      border-radius: 3px;
-      background: linear-gradient(
-        to bottom,
-        rgba(29, 24, 20, 0.91),
-        rgba(9, 8, 7, 0.95)
-      );
-      box-shadow:
-        0 0 0 1px rgba(15, 10, 7, 0.88),
-        0 8px 28px rgba(0, 0, 0, 0.62),
-        inset 0 1px rgba(255, 236, 194, 0.18);
+      width: min(480px, 80vw);
+      text-align: center;
     }
-    .loading-message {
-      margin-bottom: 7px;
-      color: #fff3d3;
-      font-size: 13px;
-      letter-spacing: 0.02em;
-      text-shadow: 0 1px 2px #000;
-    }
+    .loading-label { display: flex; align-items: baseline; justify-content: space-between; gap: 1em; text-align: left; }
+    #loading-percent { color: #ffda98; font-weight: 600; }
     .loading-progress {
-      position: relative;
-      height: 10px;
-      overflow: hidden;
-      border: 1px solid #130e09;
-      border-radius: 2px;
-      background: #080706;
-      box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.9);
+      height: 5px;
+      margin: 13px 0 10px;
+      background: #01060a;
+      box-shadow: 0 0 0 1px #e2c28f40;
     }
     .loading-progress-fill {
       display: block;
-      width: 2%;
+      width: 0;
       height: 100%;
-      background: linear-gradient(
-        to bottom,
-        #f2d08d 0%,
-        #b67a2f 45%,
-        #744116 100%
-      );
-      box-shadow: 0 0 8px rgba(236, 178, 80, 0.7);
-      transition: width 140ms ease-out;
+      background: linear-gradient(90deg, #ad7430, #ffd98e 92%, #fff7d8);
+      box-shadow: 0 0 14px #f2c16a75;
     }
-    .loading-detail {
-      min-height: 16px;
-      margin-top: 5px;
-      color: #c9baa0;
-      font-size: 11px;
-      text-shadow: 0 1px 1px #000;
+    @media (prefers-reduced-motion: no-preference) {
+      .loading-progress-fill { transition: width 120ms linear; }
     }
-    body.play.loading .loading-overlay {
-      display: flex;
+    .loading-detail { min-height: 1.5em; color: #bacad1; font-size: 13px; }
+    #loading-retry {
+      margin-top: 14px;
+      padding: 8px 18px;
+      border: 1px solid #ccab68;
+      background: #18242c;
+      color: #ffe1aa;
+      font: inherit;
+      cursor: pointer;
     }
+    #loading-retry:hover, #loading-retry:focus-visible { background: #344550; }
     .ok { color: #7CFC7C; }
     .err { color: #ff7070; }
     h3 { margin: 0 0 10px 0; font-size: 14px; }
@@ -410,13 +399,18 @@
       <textarea id="wyd-text-input" aria-hidden="true" autocomplete="off" autocapitalize="off"
         autocorrect="off" spellcheck="false" tabindex="-1"></textarea>
       <div id="loading-overlay" class="loading-overlay" role="status" aria-live="polite">
+        <img class="loading-logo" src="./openwyd.svg" width="1200" height="248" alt="OpenWyd">
         <div class="loading-panel">
-          <div id="loading-message" class="loading-message">Preparando o mundo de OpenWyd...</div>
+          <div class="loading-label">
+            <span id="loading-message">Iniciando o cliente</span>
+            <span id="loading-percent">0%</span>
+          </div>
           <div id="loading-progress" class="loading-progress" role="progressbar"
             aria-label="Carregamento" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
             <span id="loading-progress-fill" class="loading-progress-fill"></span>
           </div>
-          <div id="loading-detail" class="loading-detail">Verificando arquivos salvos...</div>
+          <div id="loading-detail" class="loading-detail">Carregando WebAssembly…</div>
+          <button id="loading-retry" type="button" hidden>Tentar de novo sem cache</button>
         </div>
       </div>
     </div>
@@ -427,7 +421,6 @@
     const stateInfoEl = document.getElementById('state-info');
     const canvasEl = document.getElementById('canvas');
     const textInputEl = document.getElementById('wyd-text-input');
-    const loadingOverlayEl = document.getElementById('loading-overlay');
     const loadingMessageEl = document.getElementById('loading-message');
     const loadingProgressEl = document.getElementById('loading-progress');
     const loadingProgressFillEl = document.getElementById('loading-progress-fill');
@@ -472,6 +465,16 @@
     const schedulerFrameDeltas = [];
     window.__runtimeReady = false;
     const query = new URLSearchParams(window.location.search);
+    // The published root is the game itself. Keep developer flags confined to the harness.
+    const entry = document.documentElement.dataset.entry;
+    if (entry) {
+      const allowed = ['logical', 'fit', 'displayMode', 'display', 'renderer', 'fresh'];
+      for (const key of [...query.keys()]) if (!allowed.includes(key)) query.delete(key);
+      query.set('mode', 'play');
+      query.set(entry, '1');
+      query.set('state', entry === 'solo' ? '0' : '7');
+      if (entry === 'solo' && !query.has('renderer')) query.set('renderer', 'native-webgl2');
+    }
     const publicPlayMode = query.get('mode') === 'play';
     const soloMode = query.get('solo') === '1';
     let soloSession;
@@ -671,116 +674,117 @@
     if (publicPlayMode) {
       document.body.classList.add('play', 'loading');
       document.body.classList.toggle('optimized', autoConfig.displayMode === 'optimized');
-      document.title = publicDemoMode ? 'OpenWyd Demo' : 'OpenWyd Field Preview';
+      document.title = 'OpenWyd';
     } else if (autoConfig.layout === 'capture') {
       document.body.classList.add('capture');
     }
 
+    const retryEl = document.getElementById('loading-retry');
+    const percentEl = document.getElementById('loading-percent');
+    const fresh = query.get('fresh');
+    const reloadSuffix = /^\d+$/.test(fresh) ? 'fresh=' + fresh : '';
     let loadingPercent = 0;
-    let loadingDownloadComplete = false;
-    let loadingDependencyCount = 0;
-    let loadingDependencyMaximum = 0;
-    const setLoadingProgress = (percent) => {
-      loadingPercent = Math.max(loadingPercent, Math.min(100, Math.round(percent)));
-      loadingProgressFillEl.style.width = `${Math.max(2, loadingPercent)}%`;
-      loadingProgressEl.setAttribute('aria-valuenow', String(loadingPercent));
+    let loadingFinished = !publicPlayMode;
+    let loadingTimer;
+    let mountingFiles = 0;
+    let downloadStart = null;
+
+    const failLoading = (message, error) => {
+      if (loadingFinished) return;
+      loadingFinished = true;
+      clearTimeout(loadingTimer);
+      loadingMessageEl.textContent = message;
+      loadingDetailEl.textContent = 'Tente novamente com uma cópia nova dos arquivos.';
+      retryEl.hidden = false;
+      if (error) console.error(message, error);
     };
-
-    const setLoadingDependencies = (left) => {
-      loadingDependencyCount = Math.max(0, Number(left) || 0);
-      loadingDependencyMaximum = Math.max(loadingDependencyMaximum, loadingDependencyCount);
-
-      // The file packager registers every virtual file before it has decided
-      // whether the data comes from IndexedDB or the network.  Showing that
-      // initial dependency count as 96% made the bar jump before the download.
-      if (!loadingDownloadComplete) return;
-
-      if (loadingDependencyCount > 0) {
-        const completed = loadingDependencyMaximum > 0
-          ? 1 - loadingDependencyCount / loadingDependencyMaximum
-          : 0;
-        setLoadingProgress(94 + completed * 4);
-        loadingMessageEl.textContent = 'Montando o mundo de OpenWyd...';
-        loadingDetailEl.textContent = `${loadingDependencyCount} componentes restantes`;
-        return;
-      }
-
-      setLoadingProgress(98);
-      loadingMessageEl.textContent = 'Iniciando o cliente...';
-      loadingDetailEl.textContent = 'Aguarde só mais um instante.';
+    retryEl.addEventListener('click', () => {
+      const target = new URL(location.href);
+      target.searchParams.set('fresh', Date.now());
+      location.replace(target);
+    });
+    const watchLoading = () => {
+      clearTimeout(loadingTimer);
+      loadingTimer = setTimeout(() => {
+        if (document.hidden) return watchLoading();
+        failLoading('O carregamento parou de responder.');
+      }, 45000);
     };
-
-    const formatLoadingBytes = (bytes) => {
-      if (!Number.isFinite(bytes) || bytes <= 0) return '';
-      const units = ['B', 'KB', 'MB', 'GB'];
-      let value = bytes;
-      let unit = 0;
-      while (value >= 1024 && unit < units.length - 1) {
-        value /= 1024;
-        unit += 1;
-      }
-      return `${value.toFixed(unit > 1 ? 1 : 0)} ${units[unit]}`;
-    };
-
-    const setLoadingStatus = (message) => {
-      if (!publicPlayMode || !loadingOverlayEl) return;
-      const raw = String(message || '');
-      const download = raw.match(/Downloading data\.\.\. \((\d+)\/(\d+)\)/);
-      if (download) {
-        const loaded = Number(download[1]);
-        const reportedTotal = Number(download[2]);
-        const total = Number(window.__openwydAssetDataBytes) || reportedTotal;
-        const percent = total > 0 ? loaded * 94 / total : 2;
-        setLoadingProgress(percent);
-        loadingMessageEl.textContent = 'Baixando os arquivos do mundo...';
-        loadingDetailEl.textContent = total > 0
-          ? `${formatLoadingBytes(loaded)} de ${formatLoadingBytes(total)} · ${Math.round(loaded * 100 / total)}%`
-          : 'Conectando ao servidor de arquivos...';
-        if (total > 0 && loaded >= total) {
-          loadingDownloadComplete = true;
-          setLoadingDependencies(loadingDependencyCount);
+    if (publicPlayMode) {
+      watchLoading();
+      window.addEventListener('error', event => {
+        if (event.target instanceof HTMLScriptElement) {
+          failLoading('Falha ao baixar o código do cliente.', event.target.src);
+        } else if (event.error) {
+          failLoading('Falha ao iniciar o jogo.', event.error);
         }
-        return;
-      }
-      if (/Downloading data|Downloading/.test(raw)) {
-        const fromCache = Object.values(window.Module?.preloadResults || {})
-          .some(result => result && result.fromCache);
-        if (fromCache) {
-          loadingDownloadComplete = true;
-          setLoadingProgress(loadingDependencyCount > 0 ? 94 : 98);
-          loadingMessageEl.textContent = 'Carregando os arquivos salvos neste navegador...';
-          loadingDetailEl.textContent = 'Cache local encontrado; nenhum download completo é necessário.';
-          if (loadingDependencyCount > 0) setLoadingDependencies(loadingDependencyCount);
-        } else if (loadingDownloadComplete) {
-          setLoadingDependencies(loadingDependencyCount);
-        } else {
-          setLoadingProgress(Math.max(loadingPercent, 2));
-          loadingMessageEl.textContent = 'Preparando os arquivos do mundo...';
-          loadingDetailEl.textContent = 'O primeiro acesso pode levar um pouco mais de tempo.';
-        }
-        return;
-      }
-      const dependencies = raw.match(/\((\d+) runtime dependencies remaining\)/);
-      if (dependencies) {
-        setLoadingDependencies(Number(dependencies[1]));
-        return;
-      }
-      if (/Criando sua conta/.test(raw)) {
-        setLoadingProgress(98);
-        loadingMessageEl.textContent = 'Criando sua conta de demonstração...';
-        loadingDetailEl.textContent = 'Preparando seus personagens e equipamentos.';
-        return;
-      }
-      setLoadingProgress(96);
-      loadingMessageEl.textContent = 'Iniciando o cliente...';
-      loadingDetailEl.textContent = 'Aguarde só mais um instante.';
-    };
+      }, true);
+      window.addEventListener('unhandledrejection', event => {
+        failLoading('Falha ao carregar os arquivos do jogo.', event.reason);
+      });
+    }
 
+    // Each stage advances on bytes, mounted files or a completed boot step.
+    const progress = (percent, message, detail = '') => {
+      if (loadingFinished) return;
+      const value = Math.max(loadingPercent, Math.min(100, Math.floor(percent)));
+      if (value !== loadingPercent) {
+        loadingPercent = value;
+        percentEl.textContent = value + '%';
+        loadingProgressFillEl.style.width = value + '%';
+        loadingProgressEl.setAttribute('aria-valuenow', String(value));
+      }
+      if (loadingMessageEl.textContent !== message || loadingDetailEl.textContent !== detail) {
+        loadingMessageEl.textContent = message;
+        loadingDetailEl.textContent = detail;
+        watchLoading();
+      }
+    };
+    const mib = n => (n / 1048576).toFixed(1).replace('.', ',');
+    const bytes = (done, total) => mib(done) + ' de ' + mib(total) + ' MiB';
+    const openwydProgress = (stage, done, total) => {
+      if (loadingFinished || !total) return;
+      if (stage === 'mount') {
+        mountingFiles = total;
+        progress(78, 'Montando arquivos do cliente', '0 de ' + total);
+      } else if (stage === 'write') {
+        progress(70 + 8 * done / total, 'Salvando no navegador', bytes(done, total));
+      } else {
+        progress(70 * done / total, 'Verificando arquivos salvos', bytes(done, total));
+      }
+    };
+    const downloadStatus = (message, server = false) => {
+      if (loadingFinished) return;
+      const match = /Downloading data\.\.\. \((\d+)\/(\d+)\)/.exec(message);
+      if (!match || !Number(match[2])) return;
+      const done = Number(match[1]), total = Number(match[2]);
+      const fraction = Math.min(1, done / total);
+      if (server) {
+        progress(88 + 8 * fraction, 'Baixando dados do TMSrv', bytes(done, total));
+      } else {
+        // A late checksum failure can restart the download partway through a cache read.
+        downloadStart ??= loadingPercent;
+        progress(downloadStart + (70 - downloadStart) * fraction,
+          'Baixando arquivos do cliente', bytes(done, total));
+      }
+    };
+    const setLoadingDependencies = left => {
+      if (!mountingFiles || left > mountingFiles || (left > 0 && left % 100 !== 0)) return;
+      const done = mountingFiles - left;
+      progress(78 + 5 * done / mountingFiles, 'Montando arquivos do cliente', done + ' de ' + mountingFiles);
+      if (!left) mountingFiles = 0;
+    };
     const hideLoadingOverlay = () => {
-      if (publicPlayMode) {
-        setLoadingProgress(100);
-        document.body.classList.remove('loading');
+      if (loadingFinished) return;
+      progress(100, 'Pronto');
+      loadingFinished = true;
+      clearTimeout(loadingTimer);
+      if (reloadSuffix) {
+        const url = new URL(location.href);
+        url.searchParams.delete('fresh');
+        history.replaceState(null, '', url);
       }
+      document.body.classList.remove('loading');
     };
 
     const QUALITY_PROFILE_CODES = Object.freeze({
@@ -911,7 +915,6 @@
       writeDisplayPreference(DISPLAY_MODE_STORAGE_KEY, mode);
       const target = new URL(window.location.href);
       target.searchParams.set('displayMode', mode);
-      target.searchParams.set('v', '4');
       window.location.replace(target.toString());
     });
 
@@ -921,7 +924,6 @@
       writeDisplayPreference(DISPLAY_RESOLUTION_STORAGE_KEY, resolution);
       const target = new URL(window.location.href);
       target.searchParams.set('logical', resolution);
-      target.searchParams.set('v', '3');
       window.location.replace(target.toString());
     });
 
@@ -1479,6 +1481,7 @@
         updateOptimizedScheduler(rafNow, targetFps);
         autoTickFrames += 1;
         if (rc < 0) {
+          failLoading('Falha ao desenhar o primeiro quadro.', rc);
           write(`auto tick failed at frame=${autoTickFrames} rc=${rc}`, 'err');
           autoTickRunning = false;
           autoBtn.textContent = 'Start Auto Tick';
@@ -1489,6 +1492,7 @@
         const rc = window.tickClient(true, true);
         autoTickFrames += 1;
         if (rc < 0) {
+          failLoading('Falha ao desenhar o primeiro quadro.', rc);
           write(`auto tick failed at frame=${autoTickFrames} rc=${rc}`, 'err');
           autoTickRunning = false;
           autoBtn.textContent = 'Start Auto Tick';
@@ -1496,6 +1500,7 @@
           return;
         }
       }
+      if (!publicDemoMode && !loadingFinished) hideLoadingOverlay();
       if (publicDemoMode) {
         const info = readStateDebug();
         if (info.gameState === screenStates.selectchar) {
@@ -1515,12 +1520,13 @@
           if (loginResult) {
             demoLoginSubmitted = true;
             demoLoginSubmittedFrame = autoTickFrames;
-            setLoadingStatus('Entrando na demonstração...');
+            progress(96, 'Aguardando resposta do servidor');
           }
         } else if (demoLoginSubmitted &&
                    info.gameState === screenStates.selectserver &&
                    autoTickFrames - demoLoginSubmittedFrame > 600) {
-          window.location.reload();
+          failLoading('O servidor não respondeu ao login.');
+          window.stopAutoTick();
           return;
         }
       }
@@ -1783,15 +1789,17 @@
     window.Module = {
       canvas: canvasEl,
       wydSocketProxyUrl: autoConfig.socketProxyUrl,
-      setStatus: (message) => {
-        setLoadingStatus(message);
-      },
-      monitorRunDependencies: (left) => {
-        setLoadingDependencies(left);
-      },
+      openwydProgress,
+      openwydSkipCache: !!reloadSuffix,
+      locateFile: (name, prefix) => prefix + name + (reloadSuffix ? '?' + reloadSuffix : ''),
+      setStatus: message => downloadStatus(message),
+      openwydServerStatus: message => downloadStatus(message, true),
+      onAbort: reason => failLoading('Falha ao iniciar o WebAssembly.', reason),
+      monitorRunDependencies: setLoadingDependencies,
       print: (txt) => write(`[stdout] ${txt}`),
       printErr: (txt) => write(`[stderr] ${txt}`, 'err'),
       async onRuntimeInitialized() {
+        progress(84, 'Iniciando o cliente');
         window.__runtimeReady = true;
         write('runtime initialized', 'ok');
         setStatus('runtime initialized; booting client');
@@ -1829,66 +1837,64 @@
           return;
         }
         const boot = window.bootClient();
-        if (boot) {
-          if (autoConfig.displayMode === 'optimized' &&
-              typeof Module._wyd_d3d9_is_webgl2 === 'function' &&
-              Module._wyd_d3d9_is_webgl2() !== 1) {
-            writeDisplayPreference(DISPLAY_MODE_STORAGE_KEY, 'legacy');
-            loadingMessageEl.textContent = 'WebGL2 não está disponível neste navegador.';
-            loadingDetailEl.textContent = 'Abrindo o modo legado compatível...';
-            setTimeout(() => {
-              const target = new URL(window.location.href);
-              target.searchParams.set('displayMode', 'legacy');
-              window.location.replace(target.toString());
-            }, 900);
+        if (!boot) {
+          failLoading('Falha ao iniciar o cliente.');
+          return;
+        }
+        if (autoConfig.displayMode === 'optimized' &&
+            typeof Module._wyd_d3d9_is_webgl2 === 'function' &&
+            Module._wyd_d3d9_is_webgl2() !== 1) {
+          writeDisplayPreference(DISPLAY_MODE_STORAGE_KEY, 'legacy');
+          loadingMessageEl.textContent = 'WebGL2 não está disponível neste navegador.';
+          loadingDetailEl.textContent = 'Abrindo o modo legado compatível...';
+          setTimeout(() => {
+            const target = new URL(window.location.href);
+            target.searchParams.set('displayMode', 'legacy');
+            window.location.replace(target.toString());
+          }, 900);
+          return;
+        }
+        if (soloMode) {
+          progress(88, 'Iniciando o TMSrv');
+          try {
+            const url = new URL('./solo.mjs', location.href);
+            if (reloadSuffix) url.searchParams.set('fresh', fresh);
+            const { startSolo } = await import(url.href);
+            soloSession = await startSolo(Module);
+          } catch (error) {
+            failLoading('Falha ao iniciar o TMSrv.', error);
             return;
           }
-          if (soloMode) {
-            setLoadingStatus('Iniciando o servidor local…');
-            try {
-              const { startSolo } = await import('./solo.mjs');
-              soloSession = await startSolo(Module);
-            } catch (error) {
-              setLoadingStatus('Falha ao abrir o servidor. Recarregue a página.');
-              console.error(error);
-              return;
-            }
-          }
-          window.setGameState(soloMode ? 0 : autoConfig.state);
-          refreshStateInfo();
-          if (typeof Module._wyd_d3d9_set_debug_flags === 'function') {
-            Module._wyd_d3d9_set_debug_flags(autoConfig.debugFlags >>> 0);
-          }
-          if (typeof Module._wyd_d3d9_set_debug_skip_fvf === 'function') {
-            Module._wyd_d3d9_set_debug_skip_fvf(autoConfig.skipFvf >>> 0);
-          }
-          if (typeof Module._wyd_d3d9_reset_debug_counters === 'function') {
-            Module._wyd_d3d9_reset_debug_counters();
-          }
-          if (autoConfig.tickBurst > 0) {
-            window.runTickBurstSync(autoConfig.tickBurst);
-          }
-          if (autoConfig.autostart) {
-            window.startAutoTick();
-            if (publicDemoMode) {
-              setLoadingStatus('Criando sua conta de demonstração...');
-            } else {
-              hideLoadingOverlay();
-            }
-          } else {
-            setStatus('runtime initialized; autostart disabled');
-            hideLoadingOverlay();
-          }
+        }
+        window.setGameState(soloMode ? 0 : autoConfig.state);
+        refreshStateInfo();
+        if (typeof Module._wyd_d3d9_set_debug_flags === 'function') {
+          Module._wyd_d3d9_set_debug_flags(autoConfig.debugFlags >>> 0);
+        }
+        if (typeof Module._wyd_d3d9_set_debug_skip_fvf === 'function') {
+          Module._wyd_d3d9_set_debug_skip_fvf(autoConfig.skipFvf >>> 0);
+        }
+        if (typeof Module._wyd_d3d9_reset_debug_counters === 'function') {
+          Module._wyd_d3d9_reset_debug_counters();
+        }
+        if (autoConfig.tickBurst > 0) {
+          window.runTickBurstSync(autoConfig.tickBurst);
+        }
+        if (autoConfig.autostart) {
+          progress(publicDemoMode ? 90 : 97, publicDemoMode ? 'Conectando ao servidor' : 'Abrindo o mapa');
+          window.startAutoTick();
+        } else {
+          setStatus('runtime initialized; autostart disabled');
+          hideLoadingOverlay();
         }
       }
     };
   </script>
   <script>
-    // Both display modes intentionally mount the complete official dataset.
-    // The content-addressed HTTP cache makes subsequent visits cheap and
-    // avoids any visual resource appearing after a scene has already started.
-    document.write('<script src="./openwyd_assets.js"><\/script>');
+    for (const script of ['./openwyd_assets.js', './tmproject_startup.js']) {
+      const url = script + (reloadSuffix ? '?' + reloadSuffix : '');
+      document.write('<script src="' + url + '"><\/script>');
+    }
   </script>
-  <script src="./tmproject_startup.js"></script>
 </body>
 </html>
