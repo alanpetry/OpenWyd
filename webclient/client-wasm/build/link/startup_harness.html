@@ -707,7 +707,9 @@
       clearTimeout(loadingTimer);
       loadingTimer = setTimeout(() => {
         if (document.hidden) return watchLoading();
-        failLoading('O carregamento parou de responder.');
+        // A slow response can still finish. Reserve failLoading for actual errors.
+        loadingDetailEl.textContent = 'Sem progresso há 45 segundos. Aguardando resposta…';
+        retryEl.hidden = false;
       }, 45000);
     };
     if (publicPlayMode) {
@@ -735,6 +737,7 @@
         loadingProgressEl.setAttribute('aria-valuenow', String(value));
       }
       if (loadingMessageEl.textContent !== message || loadingDetailEl.textContent !== detail) {
+        if (!retryEl.hidden) retryEl.hidden = true;
         loadingMessageEl.textContent = message;
         loadingDetailEl.textContent = detail;
         watchLoading();

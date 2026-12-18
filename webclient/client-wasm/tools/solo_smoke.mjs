@@ -30,30 +30,42 @@ try {
   assert.deepEqual(before.position, [before.x, before.y]);
   assert.ok(before.hp > 0 && before.mobs > 0 && before.received > 1);
   assert.ok(before.items.every(id => id > 0), "client rejected gear " + before.items);
-  // The dungeon generator places the Demon Lord on the same tile each run.
-  // Use normal pointer events and read the HP from the server packet on screen.
-  const health = id => page.evaluate(id => {
-    for (let i = 0; i < Module._wyd_field_visible_human_count(); i++)
-      if (Module._wyd_field_visible_human_id(i) === id) return Module._wyd_field_visible_human_hp(i);
-    return 0;
+  // An NPC can cross the cursor between mousemove and mousedown. Step the
+  // real client/server pair while picking, then wait for the target's HP packet.
+  await page.evaluate(() => window.stopAutoTick());
+  const readTarget = id => page.evaluate(id => {
+    if (window.tickClient(true, true) < 0) throw Error("Field tick failed");
+    const target = id ?? Module._wyd_field_mouse_over_human_id();
+    if (target < 1000 || target > 32000) return null;
+    for (let i = 0; i < Module._wyd_field_visible_human_count(); i++) {
+      if (Module._wyd_field_visible_human_id(i) === target)
+        return { id: target, hp: Module._wyd_field_visible_human_hp(i) };
+    }
+    return null;
   }, id);
   let damage = 0;
-  for (const [x, y] of [[536,149], [540,174], [535,208], [505,168], [488,201], [557,142]]) {
+  const attempts = [];
+  for (const [x, y] of [[536,149], [540,174], [535,208], [505,168], [488,201],
+                        [557,142], [470,218], [438,192], [480,260], [392,227]]) {
     await page.mouse.move(x, y);
-    await page.waitForTimeout(300);
-    const id = await page.evaluate(() => Module._wyd_field_mouse_over_human_id());
-    if (id < 1000 || id > 32000) continue;
-    const hp = await health(id);
-    if (!hp) continue;
-    await page.mouse.click(x, y, { delay: 250 });
-    await page.waitForTimeout(1200);
-    const after = await health(id);
-    if (after > 0 && after < hp) {
-      damage = hp - after;
+    const target = await readTarget();
+    if (!target?.hp) continue;
+    attempts.push(target);
+    await page.mouse.down();
+    let current = await readTarget(target.id);
+    await page.mouse.up();
+    const deadline = Date.now() + 3500;
+    while (current && current.hp >= target.hp && Date.now() < deadline) {
+      await page.waitForTimeout(50);
+      current = await readTarget(target.id);
+    }
+    if (current?.hp > 0 && current.hp < target.hp) {
+      damage = target.hp - current.hp;
       break;
     }
   }
-  assert.ok(damage, "no visible damage after clicking a dungeon NPC");
+  assert.ok(damage, "no visible damage after clicking " + JSON.stringify(attempts));
+  await page.evaluate(() => window.startAutoTick());
   for (const index of [1,2,3,4,5,0]) {
     const previous = await page.evaluate(() => Module.soloStats.x);
     await page.locator("#solo-menu summary").click();

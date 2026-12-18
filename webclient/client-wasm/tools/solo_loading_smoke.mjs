@@ -71,9 +71,21 @@ try {
   await checkBoot("repaired", false);
   assert.equal(downloads, 2);
 
+  // Keep the last module pending through the full inactivity timeout. A
+  // delayed response must resume the same boot without redownloading assets.
+  const retry = page.locator("#loading-retry");
+  let delayed;
+  await page.route("**/solo.mjs*", route => { delayed = route; }, { times: 1 });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await retry.waitFor();
+  assert.match(await page.locator("#loading-detail").innerText(), /45 segundos/);
+  await delayed.continue();
+  await retry.waitFor({ state: "hidden" });
+  await checkBoot("resumed", true);
+  assert.equal(downloads, 2);
+
   await page.route("**/solo.mjs*", route => route.abort(), { times: 1 });
   await page.reload();
-  const retry = page.locator("#loading-retry");
   await retry.waitFor();
   assert.match(await page.locator("#loading-message").innerText(), /TMSrv/);
   assert.equal(downloads, 2);
