@@ -1,225 +1,101 @@
-# OpenWyd
+<p align="center">
+  <a href="https://alanpetry.github.io/OpenWyd/projeto/"><img src="docs/openwyd.svg" width="100%" alt="OpenWyd · WebAssembly, WebGL2 e TMSrv"></a>
+</p>
 
-> Portuguese below | Português abaixo
+<p align="center">
+  <strong>O cliente C++ de WYD e o servidor de jogo na mesma aba.</strong>
+</p>
+<p align="center">
+  <a href="https://alanpetry.github.io/OpenWyd/"><strong>▶ Jogar a demo solo</strong></a>　·　
+  <a href="https://alanpetry.github.io/OpenWyd/projeto/">Conhecer o projeto</a>　·　
+  <a href="#desenvolvimento-local">Compilar</a>　·　
+  <a href="docs/README.en.md">English</a>
+</p>
 
-## English
+[![Valen enfrenta o Demon Lord com o Dragão Vermelho](docs/showcase/media/knight.jpg)](https://alanpetry.github.io/OpenWyd/)
 
-OpenWyd is an ongoing port of the original WYD client runtime from its
-Windows/DirectX environment to WebAssembly and WebGL. The purpose is not to
-rebuild the game as a browser imitation: it is to retain the original C++
-client code, data formats, scene behavior, and render pipeline while replacing
-only the platform layer required to run it in modern environments.
+**OpenWyd** é um projeto de preservação de *With Your Destiny*. O port leva o cliente de Windows e DirectX para WebAssembly e WebGL2. Na demo, uma segunda instância de WebAssembly executa o **TMSrv**. A cada ataque, o cliente envia um pacote, o servidor calcula o resultado e o Field exibe a resposta.
 
-### Try the current build
+> **Para jogar**, use um computador com teclado, mouse e WebGL2. Reserve cerca de 560 MB para o primeiro acesso. Cada aba começa uma sessão independente. Recarregar a página restaura o personagem e o mundo.
 
-[Open the Field preview](https://alanpetry.github.io/OpenWyd/) directly in
-your browser. The initial download is about 506 MiB. No account is required.
+## Um duelo na Dungeon
 
-### Current progress
+Você entra no terceiro andar da Dungeon ao lado do **Demon Lord** e dos Cavaleiros Mortais. Clique em um inimigo para atacar. Abra o inventário para trocar o martelo Kaumodaki pela Hrotti e compare os golpes. O menu **Solo · Viajar** leva a outras áreas de caça, a Armia e a Noatum.
 
-- The original C++ client is compiled to WASM with an Emscripten compatibility
-  layer for the required Win32, DirectInput, Direct3D 9, and D3DX surfaces.
-- The Direct3D fixed-function bridge renders through WebGL, including the
-  scene paths needed by terrain, water, sky, fog, static objects, characters,
-  textures, lighting, and a growing set of effects.
-- The Field scene runs with real client assets and local movement. The startup,
-  select-server, select-character, and Field states are available for runtime
-  investigation.
-- Browser mouse input flows into the original event and DirectInput paths.
-- Automated visual/runtime smoke tests cover startup, game states, input,
-  WebGL errors, and Field performance probes.
+| TransKnight Celestial · nível 200 | Personagem |
+| :--- | :--- |
+| ![Combate na Dungeon](docs/showcase/media/battle.gif) | [![Ficha, equipamento e inventário](docs/showcase/media/stats.jpg)](docs/showcase/media/stats.jpg) |
+| **Valen** combate sobre o Dragão Vermelho. | **Melpômene +15** e doze opções de troca na mochila. |
+| ![Encontro com os Titãs Berserker](docs/showcase/media/titan.gif) | ![Sobrevoo da praça de Noatum](docs/showcase/media/plaza.gif) |
+| **Gelo** · Titãs Berserker | **Noatum** · Praça dos portais |
 
-### Display modes
+<p align="center"><a href="https://alanpetry.github.io/OpenWyd/projeto/#galeria">Ver a galeria de capturas em tamanho completo ↗</a></p>
 
-The public build defaults to **Optimized** mode: WebGL2, a full-browser
-viewport, a full-resolution UI pass, 24-bit depth, MSAA/anisotropic quality
-profiles, and a presentation rate that can follow high-refresh displays while
-the original game simulation remains fixed at 60 Hz. **Legacy** mode remains
-available in Display Settings and preserves the original 800x600 rendering
-path for fidelity checks.
+| Controles | Ação |
+| --- | --- |
+| Clique esquerdo | Andar ou atacar o alvo |
+| 1 a 0 e clique direito | Selecionar e usar uma habilidade |
+| I e C | Abrir o inventário e a ficha do personagem |
+| Solo · Viajar | Escolher um dos seis destinos |
+| Exibição | Ajustar a apresentação ou alternar para o modo legado |
 
-Optimized keeps the official UI and Tahoma text at their authored 1:1 logical
-size instead of enlarging them with the browser window. Its font atlas retains
-8-bit alpha coverage, ordinary RC artwork keeps the original sampler, and the
-3D view expands horizontally and zooms out within the safe coverage of the
-original Field blocks.
+<details>
+<summary><strong>Como a ficha foi montada e validada</strong></summary>
 
-Both modes mount the same complete official asset package before starting the
-client. There is no scene-by-scene or progressive asset loader. The first
-visit is large; the content-addressed browser cache and immutable compressed
-files make later visits reuse that complete package. The persistent IndexedDB
-cache is read and written in bounded chunks so warm starts do not download or
-decode the 512 MB package again and do not allocate a second full-size copy.
+Valen segue a especialização **Trans**, com Armadura Crítica como única oitava habilidade. A evolução inclui Arch no nível máximo, quatro cristais, os desbloqueios de nível, três resets e a progressão Celestial e Subcelestial no teto desta versão.
 
-This is active preservation and porting work. A visible scene is not yet a
-claim of complete visual or behavioral parity with the Windows client.
+| Atributo | Força | Inteligência | Destreza | Constituição |
+| --- | ---: | ---: | ---: | ---: |
+| Base da classe | 8 | 4 | 7 | 6 |
+| Pontos distribuídos | 1.992 | 0 | 2.906 | 1.494 |
+| Total | **2.000** | **4** | **2.913** | **1.500** |
 
-### What remains
+O servidor calcula os 6.392 pontos disponíveis e os bônus de equipamento. Os 855 pontos de especialização ficam em 200 / 200 / 255 / 200. O custo das habilidades vem da tabela desta versão. A ficha é criada em memória e percorre o login de personagem do TMSrv antes do teleporte.
 
-- Finish parity of all 3D rendering paths, UI artwork/layout, fonts, keyboard,
-  audio, effects, and every official game state.
-- Build a Windows comparison environment that runs the original DirectX client
-  beside the Web/WASM build. A debug coordinator will capture and compare
-  runtime state and rendering tick by tick, making behavioral and visual
-  regressions materially easier to identify during the port.
-- Validate the remaining multiplayer gameplay flows against the Linux server,
-  including character creation, movement, combat, teleport, and persistence.
-- Finish amd64/arm64 packaging, sanitizer coverage, deployment automation, and
-  later storage migration work for the headless TMSrv/DBSrv stack.
-- Ship a desktop distribution based on Electron or a similar host. It will
-  keep the WASM client and web-delivered assets, while adding a native bridge
-  for background work and capabilities that browsers intentionally do not
-  provide.
+A [configuração do TK](Servidor/Solo/character.h) confere as restrições de classe, evolução, mãos e posição. O [teste do servidor](Servidor/Solo/test.mjs) envia pacotes de troca e consumo. O [teste no navegador](webclient/client-wasm/tools/solo_smoke.mjs) verifica a compatibilidade do lado do cliente, acerta um monstro e percorre os destinos.
 
-### Local development
+</details>
 
-The client asset tree is required for the current full-data build. With the
-Emscripten SDK active:
+## Por dentro do port
+
+| Componente | O que ele faz |
+| --- | --- |
+| [TMProject](Projects/TMProject) | Preserva as cenas, a interface e os caminhos de entrada do cliente C++. |
+| [Cliente WASM](webclient/client-wasm) | Compila com Emscripten e adapta Win32, DirectInput e Direct3D 9 ao navegador. O modo otimizado usa WebGL2 e o modo legado mantém a referência em 800 × 600. |
+| [TMSrv Solo](Servidor/Solo) | Usa o [servidor de jogo](Servidor/Source/Code/TMSrv), seus mapas, geradores, IA e regras de combate. Uma fila em memória substitui a conexão de rede. |
+| [Comparação no Windows](tools/openwyd_compare) | Coordena o cliente DirectX e o WASM com entradas e relógio controlados. Registra os dois lados por tick para investigar diferenças. |
+| [Laboratório](tools/openwyd_lab) | Executa cenários do cliente e coleta diagnósticos de carregamento e desempenho. |
+
+A demo concentra os geradores de NPCs em torno do jogador. Contas, persistência, outros jogadores, cobrança e calendário de guerras ficam fora da sessão. A fidelidade gráfica e os fluxos multiplayer continuam em validação.
+
+## Desenvolvimento local
+
+Com **Emscripten 6.0.0** ativo, Python 3 e Node.js, execute na raiz do repositório.
 
 ```bash
-bash webclient/client-wasm/tools/run_tmproject_wasm_objects.sh
-bash webclient/client-wasm/tools/run_tmproject_wasm_startup_link.sh
+python3 webclient/client-wasm/tools/build_wasm_dev.py verify --jobs 4
+python3 Servidor/Solo/build.py
+node Servidor/Solo/test.mjs
+python3 webclient/client-wasm/tools/prepare_pages_site.py --field-preview
+python3 -m http.server 8080 --bind 127.0.0.1 --directory webclient/client-wasm/build/pages
 ```
 
-Then serve the repository over HTTP and open
-`webclient/client-wasm/build/link/startup_harness.html?state=0`.
-
-The exhaustive client-file audit is available in
-[docs/wasm-asset-checklist.md](docs/wasm-asset-checklist.md). Regenerate it
-without rebuilding the client with `npm --prefix webclient run audit:assets`.
-
-### Contributing
-
-Keep changes faithful to the original client. Fix the platform bridge,
-compatibility layer, asset loading, or original pipeline; do not replace
-official scenes, assets, positions, text, or gameplay with manual
-approximations. Validate visual changes against the original client whenever a
-reference is available, and keep `glErrorTotal` at zero.
-
-### Rights and notice
-
-OpenWyd is an independent preservation and interoperability project. WYD,
-With Your Destiny, the original client code, names, artwork, audio, and other
-associated assets remain the property of their respective rightsholders.
-Nothing here claims affiliation with, endorsement by, or ownership of those
-rightsholders. The repository includes historical client material for
-research, compatibility, and preservation; contributors are responsible for
-observing applicable rights and distribution rules.
-
-The OpenWyd-authored source changes are intended to be available under GPL-3.0
-or later. That grant does not grant rights over third-party game assets.
-
----
-
-## Português
-
-OpenWyd é uma migração em andamento do runtime do cliente original de WYD do
-ambiente Windows/DirectX para WebAssembly e WebGL. O objetivo não é recriar o
-jogo como uma imitação no navegador: é preservar o código C++ original, os
-formatos de dados, o comportamento das cenas e o pipeline de renderização,
-trocando apenas a camada de plataforma necessária para executar em ambientes
-modernos.
-
-### Teste a versão atual
-
-[Abra a prévia do Field](https://alanpetry.github.io/OpenWyd/) no navegador.
-O primeiro acesso baixa cerca de 506 MiB. A entrada é direta, sem conta.
-
-### O que já foi feito
-
-- O cliente C++ original compila para WASM com uma camada de compatibilidade
-  para as superfícies Win32, DirectInput, Direct3D 9 e D3DX utilizadas.
-- A bridge de funções fixas do Direct3D renderiza em WebGL, incluindo os
-  caminhos de terreno, água, céu, névoa, objetos estáticos, personagens,
-  texturas, iluminação e uma quantidade crescente de efeitos.
-- O Field executa com assets reais do cliente e movimento local. Os estados de
-  startup, seleção de servidor, seleção de personagem e Field estão
-  disponíveis para investigação do runtime.
-- O mouse do navegador alimenta os caminhos originais de eventos e DirectInput.
-- Smokes automatizados cobrem startup, game states, input, erros WebGL e probes
-  de performance do Field.
-
-### Modos de exibição
-
-A versão pública abre por padrão no modo **Otimizado**: WebGL2, viewport usando
-todo o navegador, passe de UI na resolução física, depth de 24 bits, perfis de
-MSAA/anisotropia e apresentação compatível com telas de alta frequência,
-mantendo a simulação original fixa em 60 Hz. O modo **Legado** continua
-disponível nas Configurações de Exibição e preserva o caminho original em
-800x600 para as verificações de fidelidade.
-
-O Otimizado mantém a interface oficial e os textos Tahoma no tamanho lógico
-1:1 em que foram criados, sem ampliá-los junto com a janela do navegador. O
-atlas de fonte preserva alpha de 8 bits, a arte RC comum conserva o sampler
-original e a visão 3D expande horizontalmente e afasta a câmera dentro da
-cobertura segura dos blocos de Field originais.
-
-Os dois modos montam o mesmo pacote completo de assets oficiais antes de
-iniciar o cliente. Não existe carregamento progressivo ou por cenário. O
-primeiro acesso é grande; nos seguintes, o cache content-addressed do navegador
-e os arquivos comprimidos imutáveis reutilizam o pacote completo. O cache
-persistente em IndexedDB é lido e gravado em blocos de memória limitados: uma
-abertura quente não baixa nem decodifica novamente o pacote de 512 MB e não
-aloca uma segunda cópia integral.
-
-Este é um trabalho ativo de preservação e portabilidade. Uma cena visível não
-significa que a paridade visual ou comportamental com o cliente Windows já
-esteja completa.
-
-### O que falta
-
-- Fechar a paridade de todos os caminhos 3D, arte/layout de interface, fontes,
-  teclado, áudio, efeitos e todos os states oficiais.
-- Implementar um ambiente de comparação no Windows que execute, lado a lado, o
-  cliente original em DirectX e a versão Web/WASM. Um coordenador de debug
-  deverá capturar e comparar estado de runtime e renderização tick a tick,
-  acelerando a identificação de divergências visuais e comportamentais durante
-  a migração.
-- Validar os fluxos multiplayer restantes contra o servidor Linux, incluindo
-  criação de personagem, movimento, combate, teleporte e persistência.
-- Concluir o empacotamento amd64/arm64, cobertura com sanitizers, automação de
-  deploy e, posteriormente, a migração de armazenamento da pilha headless de
-  TMSrv/DBSrv.
-- Distribuir uma versão desktop com Electron ou equivalente. Ela manterá o
-  cliente WASM e os assets entregues pela web, adicionando uma ponte nativa
-  para tarefas em segundo plano e capacidades que o navegador não oferece.
-
-### Desenvolvimento local
-
-A árvore de assets do cliente é necessária para o build completo atual. Com o
-Emscripten ativo:
+Abra [a demo local](http://127.0.0.1:8080/) ou [a página do projeto](http://127.0.0.1:8080/projeto/). Com o servidor HTTP ativo, instale as dependências do cliente e rode o teste de navegador em outro terminal.
 
 ```bash
-bash webclient/client-wasm/tools/run_tmproject_wasm_objects.sh
-bash webclient/client-wasm/tools/run_tmproject_wasm_startup_link.sh
+npm ci --prefix webclient
+(cd webclient && npx playwright install chromium)
+node webclient/client-wasm/tools/solo_smoke.mjs
 ```
 
-Depois sirva o repositório por HTTP e abra
-`webclient/client-wasm/build/link/startup_harness.html?state=0`.
+## Contribuições
 
-O pente-fino exaustivo dos arquivos do cliente está em
-[docs/wasm-asset-checklist.md](docs/wasm-asset-checklist.md). Ele pode ser
-regenerado sem recompilar o cliente com
-`npm --prefix webclient run audit:assets`.
+Para investigar uma diferença visual, informe cenário, navegador, modo de exibição e passos para reproduzir. Quando possível, inclua uma captura do cliente Windows no mesmo ponto. Priorize correções na camada de compatibilidade e preserve os dados originais.
 
-### Como contribuir
+[Inventário de assets](docs/wasm-asset-checklist.md) · [Diagnóstico gráfico](docs/graphics-debugging.md) · [Servidores Windows](docs/windows-server-stack.md) · [Linux e Docker](docs/linux-docker.md) · [Segurança](SECURITY.md)
 
-Mantenha as mudanças fiéis ao cliente original. Corrija a bridge de plataforma,
-a camada de compatibilidade, o carregamento de assets ou o pipeline original;
-não substitua cenas, assets, posições, textos ou gameplay oficiais por
-aproximações manuais. Valide alterações visuais contra o cliente original
-sempre que houver referência e mantenha `glErrorTotal` em zero.
+## Direitos e créditos
 
-### Direitos e aviso
+Projeto independente, sem afiliação ou endosso dos titulares de WYD. *With Your Destiny*, o código original, os nomes, a arte, o áudio e os demais materiais históricos pertencem aos respectivos titulares. O repositório inclui esses materiais para pesquisa, compatibilidade e preservação. Cada colaborador deve observar as regras de distribuição aplicáveis.
 
-OpenWyd é um projeto independente de preservação e interoperabilidade. WYD,
-With Your Destiny, o código original do cliente, nomes, arte, áudio e demais
-assets associados pertencem aos respectivos titulares. Nada neste projeto
-reivindica afiliação, endosso ou propriedade sobre esses titulares. O
-repositório inclui material histórico do cliente para pesquisa,
-compatibilidade e preservação; cada contribuinte é responsável por observar os
-direitos e regras de distribuição aplicáveis.
-
-As alterações de código escritas para OpenWyd pretendem estar disponíveis sob
-GPL-3.0 ou posterior. Essa concessão não concede direitos sobre assets de
-terceiros.
+As alterações de código de autoria do OpenWyd têm intenção de licenciamento sob GPL-3.0 ou posterior. Essa licença não concede direitos sobre assets de terceiros. A apresentação usa [Cinzel](docs/showcase/fonts/Cinzel-OFL.txt) e [Manrope](docs/showcase/fonts/Manrope-OFL.txt) sob a SIL Open Font License.
