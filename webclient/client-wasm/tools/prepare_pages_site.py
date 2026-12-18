@@ -61,12 +61,14 @@ INDEX_HTML = """<!doctype html>
       const params = target.searchParams;
       params.set('v', '4');
       params.set('mode', 'play');
-      if (online) params.set('demo', '1');
+      params.set(online ? 'demo' : 'solo', '1');
       params.set('state', online ? '7' : '0');
       params.set('logical', resolution);
       params.set('fit', fit);
       params.set('displayMode', displayMode);
-      if (renderer) params.set('renderer', renderer);
+      if (renderer || (!online && incoming.get('renderer') !== 'bridge')) {
+        params.set('renderer', 'native-webgl2');
+      }
       params.set('fieldMode', 'real');
       params.set('autoboot', '1');
       params.set('autostart', '1');
@@ -86,7 +88,7 @@ INDEX_HTML = """<!doctype html>
 def index_html(field_preview: bool) -> str:
     return (INDEX_HTML
             .replace("__ONLINE__", "false" if field_preview else "true")
-            .replace("__START_STATE__", "state=0" if field_preview else "demo=1&amp;state=7"))
+            .replace("__START_STATE__", "solo=1&amp;state=0" if field_preview else "demo=1&amp;state=7"))
 
 
 def _read_runtime_name(state_path: Path, key: str) -> str:
@@ -157,6 +159,11 @@ def main() -> int:
             raise SystemExit(f"missing official loading art: {loading_source}")
         convert_wyt_to_png(loading_source, out_dir / LOADING_ART_NAME)
     if args.field_preview:
+        for name in ("tmsrv.mjs", "tmsrv.wasm", "tmsrv.data"):
+            shutil.copyfile(link_dir.parent / "solo" / name, out_dir / name)
+        root = Path(__file__).resolve().parents[3]
+        shutil.copyfile(root / "Servidor/Solo/solo.mjs", out_dir / "solo.mjs")
+        shutil.copytree(root / "docs/showcase", out_dir / "projeto")
         music = Path(__file__).resolve().parents[3] / "v769ClientRelease/music"
         (out_dir / "music").mkdir()
         for track in music.glob("*.mp3"):

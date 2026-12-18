@@ -59,7 +59,6 @@
 #if defined(__EMSCRIPTEN__)
 static int g_wydDebugWeatherMode = 0;
 
-extern "C" int wyd_field_debug_fixture_used();
 
 extern "C" int wyd_debug_get_weather_mode()
 {
@@ -1790,14 +1789,13 @@ int TMFieldScene::InitializeScene()
 	m_pMyHuman->InitAngle(0.0f, 0.39269909f, 0.0f);
 	m_pMyHuman->InitPosition((float)pMobData->HomeTownX + 0.5f, 0, (float)pMobData->HomeTownY + 0.5f);
 #if defined(__EMSCRIPTEN__)
-	// A connected client receives its own create-mob packet, which initializes
-	// this target. The offline fixture has no server packet, so preserve that
-	// side effect here to avoid an artificial route toward (0, 0).
-	if (wyd_field_debug_fixture_used())
-	{
-		m_vecMyNext.x = (int)m_pMyHuman->m_vecPosition.x;
-		m_vecMyNext.y = (int)m_pMyHuman->m_vecPosition.y;
-	}
+	// The first WASM frame may run before the local or network CreateMob
+	// packet is delivered. Never start a route to (0, 0) while waiting.
+	m_vecMyNext.x = pMobData->HomeTownX;
+	m_vecMyNext.y = pMobData->HomeTownY;
+	m_pMyHuman->m_LastSendTargetPos = m_vecMyNext;
+	m_stMoveStop.NextX = pMobData->HomeTownX;
+	m_stMoveStop.NextY = pMobData->HomeTownY;
 #endif
 
 	g_pObjectManager->m_pCamera->SetFocusedObject(m_pMyHuman);
@@ -13962,7 +13960,7 @@ void TMFieldScene::UpdateScoreUI(unsigned int unFlag)
 		sprintf(szStr, "%d%%", nAttSpeedValue);
 		if (m_pAttackSpeed)
 			m_pAttackSpeed->SetText(szStr, 0);
-		int nCriticalValue = pMobData->Critical;
+		int nCriticalValue = static_cast<unsigned char>(pMobData->Critical);
 		nCriticalValue *= 4;
 
 		sprintf(szStr, "%d.%d%%", nCriticalValue / 10, nCriticalValue % 10);

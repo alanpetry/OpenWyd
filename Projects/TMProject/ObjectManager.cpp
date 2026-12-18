@@ -679,6 +679,71 @@ extern "C" const char* wyd_get_state_name(int state)
 	return WasmStateName(static_cast<ObjectManager::TM_GAME_STATE>(state));
 }
 
+// TMSrv lives in a second WASM module and has its own address space.
+// Copy wire data here before dispatch; game handlers may mutate the packet.
+static_assert(sizeof(STRUCT_MOB) == 1040, "TMSrv character layout mismatch");
+alignas(16) static char soloInput[8192];
+extern "C" char* wyd_solo_input() { return soloInput; }
+
+extern "C" int wyd_solo_enter()
+{
+    auto* manager = g_pObjectManager;
+    if (!manager) return 0;
+    auto& actor = manager->m_stMobData;
+    std::memcpy(&actor, soloInput, sizeof(actor));
+    if (!actor.MobName[0] || !actor.HomeTownX || !actor.HomeTownY) return 0;
+    manager->m_cCharacterSlot = 0;
+    manager->m_dwCharID = 1;
+    manager->m_nServerGroupIndex = manager->m_nServerIndex = 0;
+    manager->m_usWarGuild = 0xffff;
+    manager->m_usAllyGuild = 0;
+    std::memset(manager->m_cShortSkill, -1, sizeof(manager->m_cShortSkill));
+    std::memcpy(manager->m_cShortSkill, actor.ShortSkill, sizeof(actor.ShortSkill));
+    std::memcpy(manager->m_cShortSkill + 4, soloInput + sizeof(actor), 16);
+    auto& selection = manager->m_stSelCharData;
+    std::memcpy(selection.MobName[0], actor.MobName, sizeof(actor.MobName));
+    selection.HomeTownX[0] = actor.HomeTownX;
+    selection.HomeTownY[0] = actor.HomeTownY;
+    selection.Score[0] = actor.CurrentScore;
+    std::memcpy(selection.Equip[0], actor.Equip, sizeof(actor.Equip));
+    selection.Coin[0] = actor.Coin;
+    return 1;
+}
+
+// The client also checks the trans tier and Soul skill locally during drag/drop.
+extern "C" int wyd_solo_item(int bag, int index, int target)
+{
+    if (!g_pObjectManager || index < 0 || index >= (bag ? 30 : 16)) return 0;
+    auto& actor = g_pObjectManager->m_stMobData;
+    auto& item = bag ? actor.Carry[index] : actor.Equip[index];
+    if (target >= 0 && (target >= 16 || !BASE_CanEquip(&item, &actor.CurrentScore, target,
+        actor.Equip[0].sIndex, actor.Equip, actor.Equip[0].sIndex, actor.HasSoulSkill()))) return -1;
+    return item.sIndex;
+}
+
+extern "C" int wyd_solo_receive(int size)
+{
+    if (!g_pObjectManager || size < (int)sizeof(MSG_STANDARD) || size > (int)sizeof(soloInput)) return 0;
+    auto* header = reinterpret_cast<MSG_STANDARD*>(soloInput);
+    if (header->Size != size) return 0;
+    std::memset(soloInput + size, 0, sizeof(soloInput) - size);
+    g_pObjectManager->OnPacketEvent(header->Type, soloInput);
+    return 1;
+}
+
+// Expose the same camera coordinates as Lab for repeatable browser captures.
+extern "C" void wyd_solo_camera(float heading, float pitch, float distance)
+{
+    auto* camera = g_pObjectManager ? g_pObjectManager->m_pCamera : nullptr;
+    if (!camera || distance < 3 || distance > 24 || pitch < -1.5f || pitch > 0.1f) return;
+    camera->m_dwSetTime = 0;
+    camera->m_nEarthLevel = 0;
+    camera->m_fBackHorizonAngle = camera->m_fHorizonAngle = heading;
+    camera->m_fBackVerticalAngle = camera->m_fVerticalAngle = pitch;
+    camera->m_fLastSightLength = camera->m_fWantLength = camera->m_fSightLength = distance;
+    camera->m_AutoSumLen = camera->m_AutoSumLenOutline = 0.0f;
+}
+
 extern "C" void wyd_set_field_mode(int mode)
 {
 	g_wasmFieldMode = mode == 0 ? 0 : 1;

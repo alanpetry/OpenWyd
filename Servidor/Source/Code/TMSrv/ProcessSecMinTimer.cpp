@@ -30,6 +30,7 @@
 
 void ProcessSecTimer()
 {
+#ifndef OPENWYD_SOLO
 	if (ServerDown == 120) // two minutes untill the server closes
 	{
 		if (BILLING != 0)
@@ -1899,6 +1900,14 @@ lbl_PST1:
 
 	// CEncampment::ProcessSecTimer();
 
+#else
+    // The browser has no billing, account saves, siege calendar or DB timers.
+    ++SecCounter;
+    int Sec4 = SecCounter % 4;
+    int Sec16 = SecCounter % 16;
+    pMob[1].ProcessorSecTimer();
+    if (SecCounter % 2 == 0) ProcessAffect(1);
+#endif
 	int Sec6 = SecCounter % 6;
 
 #pragma region Movimento / fala dos NPCS 

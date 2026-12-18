@@ -1596,6 +1596,15 @@ bool CPSock::SendMessageA()
 int CPSock::SendOneMessage(char* Msg, int Size)
 {
 	WydSocketRecordSentOpcode(Msg, Size);
+#if defined(__EMSCRIPTEN__)
+    if (this == g_pSocketManager && !Sock && Msg && Size >= 12 && Size <= 8192) {
+        const int sent = EM_ASM_INT({
+            if (!Module['soloSend']) return -1;
+            return Module['soloSend'](HEAPU8.slice($0, $0 + $1));
+        }, Msg, Size);
+        if (sent >= 0) return sent;
+    }
+#endif
 	AddMessage(Msg, Size);
 
 	return SendMessageA();

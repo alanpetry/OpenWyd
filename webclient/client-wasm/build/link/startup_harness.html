@@ -473,7 +473,9 @@
     window.__runtimeReady = false;
     const query = new URLSearchParams(window.location.search);
     const publicPlayMode = query.get('mode') === 'play';
-    const publicDemoMode = query.get('demo') === '1';
+    const soloMode = query.get('solo') === '1';
+    let soloSession;
+    const publicDemoMode = !soloMode && query.get('demo') === '1';
     const LAST_STATE_STORAGE_KEY = 'openwyd.lastState';
     const DEMO_ACCOUNT_STORAGE_KEY = 'openwyd.publicDemoAccount.v1';
     const DISPLAY_RESOLUTION_STORAGE_KEY = 'openwyd.displayResolution.v1';
@@ -1336,6 +1338,7 @@
       try {
         if (advanceTime) advanceTickTime();
         const ret = Module._wyd_tick_client();
+        soloSession?.pump();
         syncTextInputFocus();
         if (!silent) write(`_wyd_tick_client returned: ${ret}`, ret >= 0 ? 'ok' : 'err');
         setStatus(`tick=${ret}`);
@@ -1840,7 +1843,18 @@
             }, 900);
             return;
           }
-          window.setGameState(autoConfig.state);
+          if (soloMode) {
+            setLoadingStatus('Iniciando o servidor local…');
+            try {
+              const { startSolo } = await import('./solo.mjs');
+              soloSession = await startSolo(Module);
+            } catch (error) {
+              setLoadingStatus('Falha ao abrir o servidor. Recarregue a página.');
+              console.error(error);
+              return;
+            }
+          }
+          window.setGameState(soloMode ? 0 : autoConfig.state);
           refreshStateInfo();
           if (typeof Module._wyd_d3d9_set_debug_flags === 'function') {
             Module._wyd_d3d9_set_debug_flags(autoConfig.debugFlags >>> 0);

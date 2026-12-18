@@ -1,4 +1,4 @@
-name: Deploy Field Preview
+name: Deploy OpenWyd Solo
 
 on:
   push:
@@ -6,7 +6,6 @@ on:
     paths-ignore:
       - README.md
       - SECURITY.md
-      - docs/**
   workflow_dispatch:
 
 permissions:
@@ -31,10 +30,12 @@ jobs:
         with:
           version: 6.0.0
 
-      - name: Build the Field preview
+      - name: Build the Field client and check TMSrv
         run: |
           python3 webclient/client-wasm/tools/check_startup_preload_manifest.py
           python3 webclient/client-wasm/tools/build_wasm_dev.py verify --jobs 4
+          python3 Servidor/Solo/build.py
+          node Servidor/Solo/test.mjs
           python3 webclient/client-wasm/tools/prepare_pages_site.py --field-preview
 
       - name: Upload failed build diagnostics
