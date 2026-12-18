@@ -14,9 +14,7 @@ from convert_wyt_to_png import convert_wyt_to_png
 STATIC_RUNTIME_FILES = (
     "startup_harness.html",
     "tmproject_startup.js",
-    "tmproject_startup.state.json",
     "openwyd_assets.js",
-    "openwyd_assets.state.json",
 )
 LOADING_ART_NAME = "openwyd_loading.png"
 
@@ -28,6 +26,7 @@ INDEX_HTML = """<!doctype html>
   <title>OpenWyd</title>
   <script>
     (() => {
+      const online = __ONLINE__;
       const resolutionKey = 'openwyd.displayResolution.v1';
       const fitKey = 'openwyd.displayFit.v1';
       const displayModeKey = 'openwyd.displayMode.v2';
@@ -62,8 +61,8 @@ INDEX_HTML = """<!doctype html>
       const params = target.searchParams;
       params.set('v', '4');
       params.set('mode', 'play');
-      params.set('demo', '1');
-      params.set('state', '7');
+      if (online) params.set('demo', '1');
+      params.set('state', online ? '7' : '0');
       params.set('logical', resolution);
       params.set('fit', fit);
       params.set('displayMode', displayMode);
@@ -75,7 +74,7 @@ INDEX_HTML = """<!doctype html>
     })();
   </script>
   <noscript>
-    <meta http-equiv="refresh" content="0; url=./startup_harness.html?v=4&amp;mode=play&amp;demo=1&amp;state=7&amp;displayMode=optimized&amp;logical=800x600&amp;fit=actual&amp;fieldMode=real&amp;autoboot=1&amp;autostart=1" />
+    <meta http-equiv="refresh" content="0; url=./startup_harness.html?v=4&amp;mode=play&amp;__START_STATE__&amp;displayMode=optimized&amp;logical=800x600&amp;fit=actual&amp;fieldMode=real&amp;autoboot=1&amp;autostart=1" />
   </noscript>
 </head>
 <body>
@@ -83,6 +82,12 @@ INDEX_HTML = """<!doctype html>
 </body>
 </html>
 """
+
+def index_html(field_preview: bool) -> str:
+    return (INDEX_HTML
+            .replace("__ONLINE__", "false" if field_preview else "true")
+            .replace("__START_STATE__", "state=0" if field_preview else "demo=1&amp;state=7"))
+
 
 def _read_runtime_name(state_path: Path, key: str) -> str:
     state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -102,6 +107,10 @@ def main() -> int:
         type=Path,
         help="Prebuilt official loading art; defaults to UI/newtitle.wyt",
     )
+    parser.add_argument(
+        "--field-preview", action="store_true",
+        help="Serve Field directly without the WebSocket login used by Docker.",
+    )
     args = parser.parse_args()
 
     link_dir = args.link_dir.resolve()
@@ -117,7 +126,7 @@ def main() -> int:
     }
     missing = [
         name for name in sorted(runtime_files)
-        if not (link_dir / name).is_file()
+        if not (link_dir / name).is_file() or (link_dir / name).stat().st_size == 0
     ]
     if missing:
         raise SystemExit(f"missing linked runtime files: {', '.join(missing)}")
@@ -147,7 +156,12 @@ def main() -> int:
         if not loading_source.is_file():
             raise SystemExit(f"missing official loading art: {loading_source}")
         convert_wyt_to_png(loading_source, out_dir / LOADING_ART_NAME)
-    (out_dir / "index.html").write_text(INDEX_HTML, encoding="utf-8")
+    if args.field_preview:
+        music = Path(__file__).resolve().parents[3] / "v769ClientRelease/music"
+        (out_dir / "music").mkdir()
+        for track in music.glob("*.mp3"):
+            shutil.copyfile(track, out_dir / "music" / track.name)
+    (out_dir / "index.html").write_text(index_html(args.field_preview), encoding="utf-8")
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
 
     size = sum(path.stat().st_size for path in out_dir.rglob("*") if path.is_file())

@@ -335,6 +335,31 @@ def _file_packager(repo_root: Path) -> Path:
 
 
 def _gdi_entries(repo_root: Path) -> list[str]:
+    # Non-Windows builders cannot run the Win32 reference rasterizer. Use
+    # the certified pair from the same revision and reject stale inputs.
+    if os.name != "nt":
+        root = repo_root / "webclient/client-wasm"
+        atlas = root / "assets/gdi-font" / ATLAS_NAME
+        manifest = atlas.with_name(MANIFEST_NAME)
+        payload = json.loads(manifest.read_text(encoding="utf-8"))
+        binary = atlas.read_bytes()
+        generator = (root / "tools/generate_gdi_font_atlas.cpp").read_bytes()
+        hashes = [
+            item["sha256"] for item in payload["buildContract"]["files"]
+            if item["role"] == "generator-source"
+        ]
+        if (
+            payload["selfTest"]["passed"] is not True
+            or payload["atlas"]["byteSize"] != len(binary)
+            or payload["atlas"]["sha256"] != hashlib.sha256(binary).hexdigest()
+            or hashes != [hashlib.sha256(generator).hexdigest()]
+        ):
+            raise RuntimeError("Invalid or stale bundled GDI atlas. Regenerate it on Windows.")
+        return [
+            f"{atlas.relative_to(repo_root).as_posix()}@/OpenWydGdiFontAtlas.bin",
+            f"{manifest.relative_to(repo_root).as_posix()}@/OpenWydGdiFontAtlas.json",
+        ]
+
     output_dir = (
         repo_root / "webclient/client-wasm/build/generated/gdi-font"
     )

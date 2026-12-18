@@ -20,18 +20,14 @@ COPY webclient/client-wasm/tools/build_wasm_asset_bundle.py \
     webclient/client-wasm/tools/preload_manifest.py \
     webclient/client-wasm/tools/generate_gdi_font_atlas.cpp \
     /src/webclient/client-wasm/tools/
-COPY webclient/client-wasm/assets/gdi-font /tmp/openwyd-gdi-font
+COPY webclient/client-wasm/assets/gdi-font /src/webclient/client-wasm/assets/gdi-font
+COPY webclient/client-wasm/assets/optimized-materials /src/webclient/client-wasm/assets/optimized-materials
 COPY webclient/client-wasm/assets/optimized-hd \
     /src/webclient/client-wasm/assets/optimized-hd
 
 RUN --mount=type=cache,id=openwyd-emscripten-system-${TARGETARCH},target=/emsdk/upstream/emscripten/cache \
     --mount=type=cache,id=openwyd-asset-hashes-${TARGETARCH},target=/src/webclient/client-wasm/build/cache \
-    mkdir -p /src/webclient/client-wasm/build/generated/gdi-font \
-    && cp /tmp/openwyd-gdi-font/openwyd_gdi_tahoma12_a4.bin \
-        /src/webclient/client-wasm/build/generated/gdi-font/ \
-    && cp /tmp/openwyd-gdi-font/openwyd_gdi_tahoma12_a4.json \
-        /src/webclient/client-wasm/build/generated/gdi-font/ \
-    && python3 webclient/client-wasm/tools/build_wasm_asset_bundle.py \
+    python3 webclient/client-wasm/tools/build_wasm_asset_bundle.py \
         --repo-root /src \
     && python3 webclient/client-wasm/tools/convert_wyt_to_png.py \
         /src/v769ClientRelease/UI/newtitle.wyt \

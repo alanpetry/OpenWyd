@@ -164,6 +164,10 @@ class IncrementalWasmBuildTests(unittest.TestCase):
           return new Promise((resolve) => resolve(chunks));
         }
 
+        async function preloadFallback(error) {
+          processPackageData(await fetchRemotePackage(REMOTE_PACKAGE_NAME, REMOTE_PACKAGE_SIZE));
+        }
+
 """,
                 encoding="utf-8",
             )
@@ -175,6 +179,7 @@ class IncrementalWasmBuildTests(unittest.TestCase):
             )
             self.assertIn("await new Promise", source)
             self.assertIn("packageData.slice(chunkStart, chunkEnd)", source)
+            self.assertIn("await deleteCachedPackage(", source)
             self.assertNotIn("finishedChunks", source)
             self.assertNotIn("var chunks = new Array", source)
 
