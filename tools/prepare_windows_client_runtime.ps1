@@ -22,8 +22,12 @@ Empty destination. Defaults to artifacts/openwyd_compare/native-runtime.
 
 .PARAMETER UpdateBuiltClient
 Replaces only WYD.exe in a runtime previously created by this script. The
-existing manifest, client hash, Config.bin, PE inventory, and asset root must
-all validate before the replacement.
+existing manifest, Config.bin, and asset root validate before the replacement.
+This fast path does not rescan assets or rehash the source/toolchain contract.
+
+.PARAMETER VerifySourceContract
+Opt-in milestone verification of the adjacent build contract and executable
+hash. It is deliberately excluded from the normal runtime update loop.
 
 .PARAMETER Help
 Prints usage without creating files.
@@ -37,6 +41,8 @@ param(
     [string]$RuntimeRoot = "",
 
     [switch]$UpdateBuiltClient,
+
+    [switch]$VerifySourceContract,
 
     [Alias("h")]
     [switch]$Help
@@ -52,17 +58,17 @@ Usage:
     -BuiltClient artifacts/native-build/TMProject/Debug-compare/bin/WYD.exe `
     [-AssetRoot v769ClientRelease] `
     [-RuntimeRoot artifacts/openwyd_compare/native-runtime] `
-    [-UpdateBuiltClient]
+    [-UpdateBuiltClient] `
+    [-VerifySourceContract]
 
 Safety:
-  - BuiltClient must be PE32 x86, outside AssetRoot, and match the adjacent
+  - BuiltClient must be PE32 x86, outside AssetRoot, and be accompanied by a
     successful Debug|Win32 OPENWYD_COMPARE build-metadata.json.
-  - The metadata's exact source-input/toolchain contract is rehashed from the
-    current checkout before the client is accepted.
+  - Full source/toolchain rehashing runs only with -VerifySourceContract.
   - RuntimeRoot must be empty and below this checkout's artifacts directory.
   - Existing .exe, .dll, .sys, and .vxd files are never copied from AssetRoot.
   - The completed runtime must contain exactly one PE image: BuiltClient.
-  - UpdateBuiltClient only replaces a manifest-verified source-built WYD.exe.
+  - UpdateBuiltClient only replaces WYD.exe in a runtime owned by this script.
 "@
     return
 }
@@ -136,10 +142,12 @@ function Get-PeMachine {
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $artifactsRoot = Join-Path $repoRoot "artifacts"
 $contractScript = Join-Path $PSScriptRoot "windows_source_contract.ps1"
-if (-not (Test-Path -LiteralPath $contractScript -PathType Leaf)) {
-    throw "Windows source-contract implementation is missing: $contractScript"
+if ($VerifySourceContract) {
+    if (-not (Test-Path -LiteralPath $contractScript -PathType Leaf)) {
+        throw "Windows source-contract implementation is missing: $contractScript"
+    }
+    . $contractScript
 }
-. $contractScript
 
 if (-not $AssetRoot) {
     $AssetRoot = Join-Path $repoRoot "v769ClientRelease"
@@ -219,12 +227,20 @@ catch {
 }
 $expectedProject = Join-Path $repoRoot "Projects\TMProject\TMProject.vcxproj"
 $expectedCompareProps = Join-Path $repoRoot "tools\build_windows_source.compare.props"
-$builtClientHash = (Get-FileHash -LiteralPath $BuiltClient -Algorithm SHA256).Hash
+$builtClientHash = $null
 $builtClientSize = (Get-Item -LiteralPath $BuiltClient).Length
+$hasVerifiedBuildFlag = (
+    $buildMetadata.PSObject.Properties.Name -contains "sourceBuildVerified" -and
+    $buildMetadata.sourceBuildVerified -eq $true
+)
+$hasLegacyCertifiedFlag = (
+    $buildMetadata.PSObject.Properties.Name -contains "sourceBuildCertified" -and
+    $buildMetadata.sourceBuildCertified -eq $true
+)
 if (
     $buildMetadata.schemaVersion -ne 2 -or
     $buildMetadata.exitCode -ne 0 -or
-    $buildMetadata.sourceBuildCertified -ne $true -or
+    (-not $hasVerifiedBuildFlag -and -not $hasLegacyCertifiedFlag) -or
     $buildMetadata.configuration -ne "Debug" -or
     $buildMetadata.platform -ne "Win32" -or
     $buildMetadata.openWydCompare -ne $true -or
@@ -244,14 +260,9 @@ if (
         $BuiltClient,
         [StringComparison]::OrdinalIgnoreCase
     ) -or
-    -not ([string]$buildMetadata.output.sha256).Equals(
-        $builtClientHash,
-        [StringComparison]::OrdinalIgnoreCase
-    ) -or
     [long]$buildMetadata.output.size -ne $builtClientSize -or
     [string]$buildMetadata.output.peMachine -ne "0x014C" -or
-    [int]$buildMetadata.output.objectCount -le 0 -or
-    [string]::IsNullOrWhiteSpace([string]$buildMetadata.sourceCommit)
+    [int]$buildMetadata.output.objectCount -le 0
 ) {
     throw (
         "BuiltClient metadata does not prove a successful Debug|Win32 " +
@@ -259,87 +270,106 @@ if (
     )
 }
 
-$expectedContractPath = [IO.Path]::GetFullPath(
-    (Join-Path (Split-Path -Parent $buildMetadataPath) "windows-source-contract.json")
-)
-try {
-    $metadataContractPath = [IO.Path]::GetFullPath(
-        [string]$buildMetadata.sourceContract.manifest
+$metadataContractPath = $null
+$sourceContractValidation = $null
+$provenanceBindingSha256 = $null
+if ($VerifySourceContract) {
+    if (-not $hasLegacyCertifiedFlag) {
+        throw "VerifySourceContract requires a build created with -VerifySourceContract."
+    }
+    $builtClientHash = (
+        Get-FileHash -LiteralPath $BuiltClient -Algorithm SHA256
+    ).Hash
+    if (
+        -not ([string]$buildMetadata.output.sha256).Equals(
+            $builtClientHash,
+            [StringComparison]::OrdinalIgnoreCase
+        )
+    ) {
+        throw "BuiltClient hash differs from its verified build metadata."
+    }
+    $expectedContractPath = [IO.Path]::GetFullPath(
+        (Join-Path (Split-Path -Parent $buildMetadataPath) "windows-source-contract.json")
     )
-    $metadataToolsRoot = [IO.Path]::GetFullPath(
-        [string]$buildMetadata.sourceContract.toolsRoot
-    )
-}
-catch {
-    throw "BuiltClient metadata has an invalid source-contract path."
-}
-if (
-    -not $metadataContractPath.Equals(
-        $expectedContractPath,
-        [StringComparison]::OrdinalIgnoreCase
-    ) -or
-    [string]$buildMetadata.sourceContract.status -ne "verified-after-build" -or
-    [int]$buildMetadata.sourceContract.schemaVersion -ne 2 -or
-    [int]$buildMetadata.sourceContract.inputCount -le 0 -or
-    [int]$buildMetadata.sourceContract.toolchainFileCount -le 0
-) {
-    throw "BuiltClient metadata does not contain a verified source contract."
-}
-$sourceContractValidation = Assert-OpenWydWindowsSourceContract `
-    -ManifestPath $metadataContractPath `
-    -RepoRoot $repoRoot `
-    -ToolsRoot $metadataToolsRoot `
-    -ExpectedManifestSha256 ([string]$buildMetadata.sourceContract.manifestSha256) `
-    -ExpectedDigest ([string]$buildMetadata.sourceContract.digest)
-$sourceContractManifest = $sourceContractValidation.manifest
-$contractProject = Resolve-OpenWydContractPathIdentifier `
-    -Identifier ([string]$sourceContractManifest.selection.project) `
-    -RepoRoot $repoRoot `
-    -ToolsRoot $metadataToolsRoot
-$contractCompareProps = Resolve-OpenWydContractPathIdentifier `
-    -Identifier ([string]$sourceContractManifest.selection.compareProps) `
-    -RepoRoot $repoRoot `
-    -ToolsRoot $metadataToolsRoot
-if (
-    -not $contractProject.Equals(
-        $expectedProject,
-        [StringComparison]::OrdinalIgnoreCase
-    ) -or
-    -not $contractCompareProps.Equals(
-        $expectedCompareProps,
-        [StringComparison]::OrdinalIgnoreCase
-    ) -or
-    [string]$sourceContractManifest.build.configuration -ne "Debug" -or
-    [string]$sourceContractManifest.build.platform -ne "Win32" -or
-    [string]$sourceContractManifest.build.platformToolset -ne "v142" -or
-    $sourceContractManifest.build.openWydCompare -ne $true -or
-    [string]$sourceContractManifest.build.msvcVersion -ne
-        [string]$buildMetadata.toolchain.msvcVersion -or
-    [string]$sourceContractManifest.build.windowsSdkVersion -ne
-        [string]$buildMetadata.toolchain.windowsSdkVersion
-) {
-    throw "Source contract does not describe this required Win32 compare build."
-}
-$provenanceBindingSha256 = Get-OpenWydWindowsProvenanceBindingSha256 `
-    -ExecutableSha256 $builtClientHash `
-    -ExecutableSize $builtClientSize `
-    -ContractDigest ([string]$sourceContractValidation.digest) `
-    -ContractManifestSha256 ([string]$sourceContractValidation.manifestSha256)
-if (
-    -not ([string]$buildMetadata.output.sourceContractDigest).Equals(
-        [string]$sourceContractValidation.digest,
-        [StringComparison]::OrdinalIgnoreCase
-    ) -or
-    -not ([string]$buildMetadata.output.sourceContractManifestSha256).Equals(
-        [string]$sourceContractValidation.manifestSha256,
-        [StringComparison]::OrdinalIgnoreCase
-    ) -or
-    -not ([string]$buildMetadata.output.provenanceBindingSha256).Equals(
-        $provenanceBindingSha256,
-        [StringComparison]::OrdinalIgnoreCase
-    )
-) {
-    throw "BuiltClient is not bound to the verified source-contract manifest."
+    try {
+        $metadataContractPath = [IO.Path]::GetFullPath(
+            [string]$buildMetadata.sourceContract.manifest
+        )
+        $metadataToolsRoot = [IO.Path]::GetFullPath(
+            [string]$buildMetadata.sourceContract.toolsRoot
+        )
+    }
+    catch {
+        throw "BuiltClient metadata has an invalid source-contract path."
+    }
+    if (
+        -not $metadataContractPath.Equals(
+            $expectedContractPath,
+            [StringComparison]::OrdinalIgnoreCase
+        ) -or
+        [string]$buildMetadata.sourceContract.status -ne "verified-after-build" -or
+        [int]$buildMetadata.sourceContract.schemaVersion -ne 2 -or
+        [int]$buildMetadata.sourceContract.inputCount -le 0 -or
+        [int]$buildMetadata.sourceContract.toolchainFileCount -le 0
+    ) {
+        throw "BuiltClient metadata does not contain a verified source contract."
+    }
+    $sourceContractValidation = Assert-OpenWydWindowsSourceContract `
+        -ManifestPath $metadataContractPath `
+        -RepoRoot $repoRoot `
+        -ToolsRoot $metadataToolsRoot `
+        -ExpectedManifestSha256 ([string]$buildMetadata.sourceContract.manifestSha256) `
+        -ExpectedDigest ([string]$buildMetadata.sourceContract.digest)
+    $sourceContractManifest = $sourceContractValidation.manifest
+    $contractProject = Resolve-OpenWydContractPathIdentifier `
+        -Identifier ([string]$sourceContractManifest.selection.project) `
+        -RepoRoot $repoRoot `
+        -ToolsRoot $metadataToolsRoot
+    $contractCompareProps = Resolve-OpenWydContractPathIdentifier `
+        -Identifier ([string]$sourceContractManifest.selection.compareProps) `
+        -RepoRoot $repoRoot `
+        -ToolsRoot $metadataToolsRoot
+    if (
+        -not $contractProject.Equals(
+            $expectedProject,
+            [StringComparison]::OrdinalIgnoreCase
+        ) -or
+        -not $contractCompareProps.Equals(
+            $expectedCompareProps,
+            [StringComparison]::OrdinalIgnoreCase
+        ) -or
+        [string]$sourceContractManifest.build.configuration -ne "Debug" -or
+        [string]$sourceContractManifest.build.platform -ne "Win32" -or
+        [string]$sourceContractManifest.build.platformToolset -ne "v142" -or
+        $sourceContractManifest.build.openWydCompare -ne $true -or
+        [string]$sourceContractManifest.build.msvcVersion -ne
+            [string]$buildMetadata.toolchain.msvcVersion -or
+        [string]$sourceContractManifest.build.windowsSdkVersion -ne
+            [string]$buildMetadata.toolchain.windowsSdkVersion
+    ) {
+        throw "Source contract does not describe this required Win32 compare build."
+    }
+    $provenanceBindingSha256 = Get-OpenWydWindowsProvenanceBindingSha256 `
+        -ExecutableSha256 $builtClientHash `
+        -ExecutableSize $builtClientSize `
+        -ContractDigest ([string]$sourceContractValidation.digest) `
+        -ContractManifestSha256 ([string]$sourceContractValidation.manifestSha256)
+    if (
+        -not ([string]$buildMetadata.output.sourceContractDigest).Equals(
+            [string]$sourceContractValidation.digest,
+            [StringComparison]::OrdinalIgnoreCase
+        ) -or
+        -not ([string]$buildMetadata.output.sourceContractManifestSha256).Equals(
+            [string]$sourceContractValidation.manifestSha256,
+            [StringComparison]::OrdinalIgnoreCase
+        ) -or
+        -not ([string]$buildMetadata.output.provenanceBindingSha256).Equals(
+            $provenanceBindingSha256,
+            [StringComparison]::OrdinalIgnoreCase
+        )
+    ) {
+        throw "BuiltClient is not bound to the verified source-contract manifest."
+    }
 }
 
 $manifestPath = Join-Path $RuntimeRoot "source-runtime-manifest.json"
@@ -375,28 +405,6 @@ if ($UpdateBuiltClient) {
         throw "Prepared runtime client is missing: $runtimeClient"
     }
 
-    $runtimePeFiles = @(
-        Get-ChildItem -LiteralPath $RuntimeRoot -File -Recurse |
-            Where-Object { $null -ne (Get-PeMachine $_.FullName) }
-    )
-    if (
-        $runtimePeFiles.Count -ne 1 -or
-        -not $runtimePeFiles[0].FullName.Equals(
-            $runtimeClient,
-            [StringComparison]::OrdinalIgnoreCase
-        )
-    ) {
-        throw "Prepared runtime no longer contains exactly one source-built PE image."
-    }
-    $existingHash = (Get-FileHash -LiteralPath $runtimeClient -Algorithm SHA256).Hash
-    if (
-        -not $existingHash.Equals(
-            [string]$existingManifest.source_built_client.sha256,
-            [StringComparison]::OrdinalIgnoreCase
-        )
-    ) {
-        throw "Prepared runtime client hash does not match its manifest."
-    }
     $configPath = Join-Path $RuntimeRoot "Config.bin"
     if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) {
         throw "Prepared runtime Config.bin is missing."
@@ -421,24 +429,42 @@ if ($UpdateBuiltClient) {
         size = $builtClientSize
         sha256 = $builtClientHash
         build_metadata = $buildMetadataPath
-        build_metadata_sha256 = (
-            Get-FileHash -LiteralPath $buildMetadataPath -Algorithm SHA256
-        ).Hash
+        build_metadata_sha256 = if ($VerifySourceContract) {
+            (Get-FileHash -LiteralPath $buildMetadataPath -Algorithm SHA256).Hash
+        } else { $null }
         source_commit = [string]$buildMetadata.sourceCommit
         object_count = [int]$buildMetadata.output.objectCount
         openwyd_compare = $true
+        verification = if ($VerifySourceContract) {
+            "full-source-contract"
+        } else { "structural-fast-path" }
         source_contract = $metadataContractPath
-        source_contract_digest = [string]$sourceContractValidation.digest
-        source_contract_manifest_sha256 = (
+        source_contract_digest = if ($VerifySourceContract) {
+            [string]$sourceContractValidation.digest
+        } else { $null }
+        source_contract_manifest_sha256 = if ($VerifySourceContract) {
             [string]$sourceContractValidation.manifestSha256
-        )
+        } else { $null }
         provenance_binding_sha256 = $provenanceBindingSha256
     }
 
     Copy-Item -LiteralPath $BuiltClient -Destination $runtimeClient -Force
-    $copiedHash = (Get-FileHash -LiteralPath $runtimeClient -Algorithm SHA256).Hash
-    if (-not $copiedHash.Equals($newClient.sha256, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Updated runtime client hash does not match BuiltClient."
+    if ((Get-PeMachine $runtimeClient) -ne 0x014C) {
+        throw "Updated runtime client is not PE32 x86."
+    }
+    if ((Get-Item -LiteralPath $runtimeClient).Length -ne $builtClientSize) {
+        throw "Updated runtime client size does not match BuiltClient."
+    }
+    if ($VerifySourceContract) {
+        $copiedHash = (
+            Get-FileHash -LiteralPath $runtimeClient -Algorithm SHA256
+        ).Hash
+        if (-not $copiedHash.Equals(
+                $builtClientHash,
+                [StringComparison]::OrdinalIgnoreCase
+            )) {
+            throw "Updated runtime client hash does not match BuiltClient."
+        }
     }
     $existingManifest.source_built_client = $newClient
     $existingManifest |
@@ -450,7 +476,10 @@ if ($UpdateBuiltClient) {
     )
 
     Write-Host "Updated source-built Win32 client: $runtimeClient"
-    Write-Host "Installed client SHA-256: $copiedHash"
+    Write-Host "Installed client size: $builtClientSize bytes"
+    if ($VerifySourceContract) {
+        Write-Host "Installed client SHA-256: $copiedHash"
+    }
     Write-Host "Manifest: $manifestPath"
     return
 }
@@ -463,7 +492,6 @@ $excludedCode = @(
             [ordered]@{
                 path = $_.FullName.Substring($AssetRoot.Length).TrimStart('\', '/').Replace('\', '/')
                 size = $_.Length
-                sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
             }
         }
 )
@@ -553,19 +581,24 @@ $manifest = [ordered]@{
         destination = $runtimeClient
         pe_machine = "0x014C"
         size = (Get-Item -LiteralPath $runtimeClient).Length
-        sha256 = (Get-FileHash -LiteralPath $runtimeClient -Algorithm SHA256).Hash
+        sha256 = $builtClientHash
         build_metadata = $buildMetadataPath
-        build_metadata_sha256 = (
-            Get-FileHash -LiteralPath $buildMetadataPath -Algorithm SHA256
-        ).Hash
+        build_metadata_sha256 = if ($VerifySourceContract) {
+            (Get-FileHash -LiteralPath $buildMetadataPath -Algorithm SHA256).Hash
+        } else { $null }
         source_commit = [string]$buildMetadata.sourceCommit
         object_count = [int]$buildMetadata.output.objectCount
         openwyd_compare = $true
+        verification = if ($VerifySourceContract) {
+            "full-source-contract"
+        } else { "structural-fast-path" }
         source_contract = $metadataContractPath
-        source_contract_digest = [string]$sourceContractValidation.digest
-        source_contract_manifest_sha256 = (
+        source_contract_digest = if ($VerifySourceContract) {
+            [string]$sourceContractValidation.digest
+        } else { $null }
+        source_contract_manifest_sha256 = if ($VerifySourceContract) {
             [string]$sourceContractValidation.manifestSha256
-        )
+        } else { $null }
         provenance_binding_sha256 = $provenanceBindingSha256
     }
     copied_file_count = $runtimeFiles.Count
@@ -579,6 +612,9 @@ $manifest = [ordered]@{
 )
 
 Write-Host "Prepared source-only Win32 runtime: $RuntimeRoot"
-Write-Host "Installed client SHA-256: $($manifest.source_built_client.sha256)"
+Write-Host "Installed client size: $($manifest.source_built_client.size) bytes"
+if ($VerifySourceContract) {
+    Write-Host "Installed client SHA-256: $($manifest.source_built_client.sha256)"
+}
 Write-Host "Excluded existing executable-code files: $($excludedCode.Count)"
 Write-Host "Manifest: $manifestPath"

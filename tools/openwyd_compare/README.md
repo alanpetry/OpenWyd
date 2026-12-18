@@ -164,6 +164,24 @@ on both clients. When the option/environment variable is absent, both wrappers
 remain disarmed and fall through to their platform CRTs. RNG seed, state, and
 call counters are stored in both frame snapshots.
 
+Target acceptance is opt-in because the same runner also captures login,
+character-selection, demo, and other non-Field flows. Add
+`--require-target field` to a real Field run. The target is reached only when
+the native and WASM snapshots both satisfy all of the following for three
+consecutive logical frames:
+
+- game state `0` and scene type `30000`;
+- no debug fixture, initialized Field, ground, and local human;
+- no Field critical error;
+- `connect_result=1` and `last_error=0`, with a nonzero native socket.
+
+A target run writes `status: "passed"` only after meeting that contract. If
+the frame range ends first, the runner still writes `paired-run.json` with
+`status: "failed"`, the best consecutive range, and the last observed
+native/WASM evidence, then exits nonzero. Without `--require-target`, a
+completed run is labeled `status: "captured"` and is never presented as a
+passed acceptance test.
+
 The action document is versioned. Actions are grouped by `frame_id` and keep
 their JSON order within that frame:
 
@@ -226,12 +244,22 @@ strict CP1252: an unrepresentable code point fails the run instead of silently
 substituting a character.
 
 Before each `STEP`, the runner waits for every native `INPUT_QUEUED` response
-and checks its frame and strictly monotonic input sequence. The WASM side then
-pumps `_wyd_tick_client` as many times as needed to drain queued Win32/socket
-messages, keeping the controlled time fixed, until exactly one `Present` is
-observed. Zero Presents at the configured pump limit or more than one Present
-is a hard error. `paired-run.json` and every WASM snapshot record the pump and
-input counts.
+and checks its frame and strictly monotonic input sequence. It then queries the
+generation-stamped readable byte count and receive-buffer capacity of both
+client sockets. Both endpoints are armed with the minimum safe byte quota,
+including an explicit zero quota; if traffic changes during the handshake, the
+runner retries both arms. `STEP` is rejected unless the native arm names the
+same frame, and each client must consume exactly its quota before its
+`Present`. The barrier schedules byte counts only: the TCP/WebSocket proxy and
+both clients leave packet payloads untouched and uninterpreted.
+
+The WASM side then pumps `_wyd_tick_client` as many times as needed to drain
+queued Win32/socket messages, keeping the controlled time fixed, until exactly
+one `Present` is observed. Zero Presents at the configured pump limit or more
+than one Present is a hard error. `paired-run.json` records both ingress
+observations, generations, arm attempts, and quota for every frame. Both
+snapshots record the quota actually consumed; the WASM snapshot also records
+the pump and input counts.
 
 ## Reporting a completed paired run
 
@@ -393,4 +421,6 @@ integration, thresholds, alpha normalization, orientation, size policy, SSIM,
 and deterministic JSON. They do not start the real OpenWyd servers or client.
 The Node suite additionally covers native event parsing, action scheduling,
 strict CP1252 conversion, distinct client account text, original WASM input
-exports, and bounded multi-pump `Present` behavior.
+exports, stale-generation ingress retries, exact byte quotas, bounded
+multi-pump `Present` behavior, and explicit paired target acceptance and
+failure manifests.

@@ -7,6 +7,51 @@
 
 #define INIT_CODE 521270033
 
+#if defined(__EMSCRIPTEN__) || \
+	(defined(OPENWYD_COMPARE) && defined(_DEBUG))
+struct WydCompareNetworkIngressStatus
+{
+	unsigned int protocolVersion;
+	unsigned int generation;
+	unsigned long long frameId;
+	unsigned int armGeneration;
+	unsigned int availableBytes;
+	unsigned int capacityBytes;
+	unsigned int availableAtArm;
+	unsigned int capacityAtArm;
+	unsigned int quotaBytes;
+	unsigned int consumedBytes;
+	unsigned int remainingBytes;
+	bool armed;
+	bool active;
+};
+
+enum WydCompareNetworkIngressArmResult
+{
+	WYD_COMPARE_INGRESS_ARM_INVALID = 0,
+	WYD_COMPARE_INGRESS_ARMED = 1,
+	WYD_COMPARE_INGRESS_ARM_STALE = 2,
+	WYD_COMPARE_INGRESS_ARM_BUSY = 3,
+	WYD_COMPARE_INGRESS_ARM_QUOTA_EXCEEDED = 4,
+};
+
+void WydCompareNetworkIngressEnable();
+bool WydCompareNetworkIngressQuery(
+	unsigned long long requestedFrameId,
+	WydCompareNetworkIngressStatus* status);
+int WydCompareNetworkIngressArm(
+	unsigned long long frameId,
+	unsigned int expectedGeneration,
+	unsigned int quotaBytes);
+bool WydCompareNetworkIngressHasPendingFrame(
+	unsigned long long frameId);
+bool WydCompareNetworkIngressBeginFrame(
+	unsigned long long frameId);
+bool WydCompareNetworkIngressEndFrame(
+	unsigned long long frameId);
+void WydCompareNetworkIngressCancel();
+#endif
+
 class CPSock
 {
 public:

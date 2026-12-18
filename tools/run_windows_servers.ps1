@@ -4,8 +4,10 @@ Starts, inspects, or cleanly stops a source-built OpenWyd server stack.
 
 .DESCRIPTION
 Operates only on an output created by build_windows_servers_from_source.ps1.
-Before startup it validates the output sentinel, executable hashes, baseline
-test-account hashes, and required working directories. Readiness requires
+Before startup it validates the output sentinel, executable hashes, test-account
+record structure, and required working directories. Live account/character
+state is expected to evolve and is never compared to the baseline unless the
+caller explicitly requests -RestoreBaseline. Readiness requires
 DBSrv ports 7514/8895, TMSrv port 8281, and an established TMSrv-to-DBSrv
 loopback connection.
 
@@ -165,6 +167,60 @@ function Wait-DbConnection {
     throw "TMSrv did not establish a loopback connection to DBSrv:7514."
 }
 
+function Wait-CompareLog {
+    param(
+        [Diagnostics.Process]$Process,
+        [string]$Path,
+        [string]$MarkerSuffix,
+        [int]$TimeoutSeconds,
+        [string]$Name
+    )
+
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $pidMarker = "pid=$($Process.Id) "
+    $armedMarker = "${pidMarker}${MarkerSuffix}"
+    do {
+        $Process.Refresh()
+        if ($Process.HasExited) {
+            throw "$Name exited before persistent OPENWYD_COMPARE logging was verified with code $($Process.ExitCode)."
+        }
+        if (Test-Path -LiteralPath $Path -PathType Leaf) {
+            try {
+                # The source-built server keeps an append handle open. A
+                # default ReadAllText handle does not share writes and can be
+                # rejected even though the writer permits readers.
+                $stream = [IO.File]::Open(
+                    $Path,
+                    [IO.FileMode]::Open,
+                    [IO.FileAccess]::Read,
+                    ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+                )
+                try {
+                    $reader = New-Object IO.StreamReader($stream)
+                    try {
+                        $content = $reader.ReadToEnd()
+                    }
+                    finally {
+                        $reader.Dispose()
+                    }
+                }
+                finally {
+                    $stream.Dispose()
+                }
+                if ($content.Contains($armedMarker)) {
+                    return
+                }
+            }
+            catch {
+                # The compare sink shares reads; retry transient antivirus/filesystem races.
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+
+    throw "Persistent OPENWYD_COMPARE armed event was not written for $Name PID $($Process.Id): $Path"
+}
+
 function Get-ValidatedProcess {
     param([int]$Id, [string]$ExpectedPath, [string]$Name)
     $process = Get-Process -Id $Id -ErrorAction SilentlyContinue
@@ -216,6 +272,8 @@ $dbRun = Join-Path $BuildRoot "runtime\Server\DBSrv\run"
 $tmRun = Join-Path $BuildRoot "runtime\Server\TMSrv\run"
 $dbExe = Join-Path $dbRun "DBSrv.exe"
 $tmExe = Join-Path $tmRun "TMSrv.exe"
+$compareLogDirectory = Join-Path $tmRun "Log"
+$compareDbLogDirectory = Join-Path $dbRun "Log"
 Assert-Directory $dbRun "DBSrv run directory"
 Assert-Directory $tmRun "TMSrv run directory"
 Assert-File $dbExe "DBSrv source build"
@@ -237,9 +295,8 @@ function Assert-TestAccounts {
     foreach ($account in @($metadata.testAccounts.accounts)) {
         $accountFile = Join-Path $dbRun ([string]$account.relativeFile)
         Assert-File $accountFile "official test account"
-        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $accountFile).Hash
-        if (-not $hash.Equals([string]$account.sha256, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "Test account differs from the deterministic baseline: $accountFile"
+        if ((Get-Item -LiteralPath $accountFile).Length -ne [long]$account.size) {
+            throw "Test account has an invalid flat-file record size: $accountFile"
         }
     }
 }
@@ -307,6 +364,45 @@ if ($Action -eq "Start") {
     }
     Assert-TestAccounts
 
+    $compareRequested = -not [string]::IsNullOrWhiteSpace(
+        [Environment]::GetEnvironmentVariable("OPENWYD_COMPARE_SHADOW", "Process")
+    )
+    $compareLogPath = $null
+    $compareDbLogPath = $null
+    if ($compareRequested) {
+        Assert-Directory $compareLogDirectory "persistent OPENWYD_COMPARE log directory"
+        Assert-Directory $compareDbLogDirectory "persistent DBSrv OPENWYD_COMPARE log directory"
+        $configuredCompareLog = [Environment]::GetEnvironmentVariable(
+            "OPENWYD_COMPARE_LOG",
+            "Process"
+        )
+        $compareLogPath = if ([string]::IsNullOrWhiteSpace($configuredCompareLog)) {
+            Join-Path $compareLogDirectory "openwyd-compare.log"
+        }
+        elseif ([IO.Path]::IsPathRooted($configuredCompareLog)) {
+            [IO.Path]::GetFullPath($configuredCompareLog)
+        }
+        else {
+            [IO.Path]::GetFullPath((Join-Path $tmRun $configuredCompareLog))
+        }
+        Assert-Directory (Split-Path -Parent $compareLogPath) "configured OPENWYD_COMPARE log parent"
+
+        $configuredCompareDbLog = [Environment]::GetEnvironmentVariable(
+            "OPENWYD_COMPARE_DB_LOG",
+            "Process"
+        )
+        $compareDbLogPath = if ([string]::IsNullOrWhiteSpace($configuredCompareDbLog)) {
+            Join-Path $compareDbLogDirectory "openwyd-compare-db.log"
+        }
+        elseif ([IO.Path]::IsPathRooted($configuredCompareDbLog)) {
+            [IO.Path]::GetFullPath($configuredCompareDbLog)
+        }
+        else {
+            [IO.Path]::GetFullPath((Join-Path $dbRun $configuredCompareDbLog))
+        }
+        Assert-Directory (Split-Path -Parent $compareDbLogPath) "configured DBSrv OPENWYD_COMPARE log parent"
+    }
+
     $logRoot = Join-Path $BuildRoot "logs\runtime"
     New-Item -ItemType Directory -Force -Path $logRoot | Out-Null
     $dbProcess = $null
@@ -317,6 +413,9 @@ if ($Action -eq "Start") {
             -WindowStyle Hidden `
             -PassThru
         Wait-Ports $dbProcess @(7514, 8895) 120 "DBSrv"
+        if ($compareRequested) {
+            Wait-CompareLog $dbProcess $compareDbLogPath "event=armed" 15 "DBSrv"
+        }
 
         $tmProcess = Start-Process -FilePath $tmExe `
             -WorkingDirectory $tmRun `
@@ -324,6 +423,9 @@ if ($Action -eq "Start") {
             -PassThru
         Wait-Ports $tmProcess @(8281) 180 "TMSrv"
         $connection = Wait-DbConnection $tmProcess 30
+        if ($compareRequested) {
+            Wait-CompareLog $tmProcess $compareLogPath "shadow event=armed" 15 "TMSrv"
+        }
 
         $state = [ordered]@{
             schemaVersion = 1
@@ -350,6 +452,8 @@ if ($Action -eq "Start") {
             }
             testAccounts = @($metadata.testAccounts.accounts.account)
             credentialFile = [string]$metadata.testAccounts.localCredentialFile
+            compareLog = $compareLogPath
+            compareDbLog = $compareDbLogPath
         }
         Write-JsonFile $statePath $state
         $state | ConvertTo-Json -Depth 6

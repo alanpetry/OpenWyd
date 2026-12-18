@@ -24,13 +24,19 @@ powershell -NoProfile -ExecutionPolicy Bypass `
   -File tools/build_windows_servers_from_source.ps1
 ```
 
+The same command is the normal development loop. If the output already has a
+successful sentinel-owned build, the tool reuses the copied source and object
+directories, recompiles only stale translation units (all units when a header
+changed), relinks only changed projects, and updates the runtime executables.
+It does not recopy server data, reprovision accounts, or replace the live
+`account`, `char`, and `capsule` state.
+
 An external bundle may be used without staging it:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `
   -File tools/build_windows_servers_from_source.ps1 `
-  -ServerSourceRoot C:\external\Servidor `
-  -Clean
+  -ServerSourceRoot C:\external\Servidor
 ```
 
 When the argument points directly at `...\Servidor\Source`, also pass
@@ -46,8 +52,8 @@ The tool:
 - excludes the absent stale `Nyerds.cpp` entry and the unreferenced MFC-only
   `DialogConfigExtra.cpp`;
 - records the intentional exclusion of GUI-only `.rc` icon/menu resources;
-- compiles every remaining `.cpp` with MSVC v142 for x86 and
-  `OPENWYD_COMPARE=1`;
+- compiles remaining stale `.cpp` files in parallel with MSVC v142 for x86 and
+  `OPENWYD_COMPARE=1` (a fresh build compiles all of them);
 - links only against `winmm`, `ws2_32`, `kernel32`, `user32`, and `gdi32` from
   the local MSVC/Windows SDK;
 - rejects unexpected DLL imports and any precompiled residue in the runtime;
@@ -58,10 +64,11 @@ record every copied or excluded source/data file, every compiled `.cpp`, input
 and output SHA-256 hashes, source adaptations, linker inputs, PE architecture,
 and runtime DLL dependencies. Build logs and response files are retained there.
 
-`-Clean` is accepted only when the exact output contains the safety sentinel
-created by this tool. It moves the prior generated tree into
-`rebuild-backups/` instead of deleting it. Source input is never changed or
-deleted. Run the path safety tests with:
+Use `-Clean` only when intentionally generating a new runtime and baseline.
+It is accepted only when the exact output contains the safety sentinel created
+by this tool, and moves the prior generated tree into `rebuild-backups/`
+instead of deleting it. Source input is never changed or deleted. Run the path
+safety tests with:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `
@@ -87,10 +94,11 @@ silently substituting a database here.
 
 ## Two equivalent local accounts
 
-The build creates `CMPNATIVE` and `CMPWASM`, both with the local-only password
-`compare123`, before taking the baseline snapshot. These are deliberately
-public test credentials, not secrets, and must never be reused outside this
-isolated comparison environment.
+A fresh build creates `CMPNATIVE` and `CMPWASM`, both with the local-only
+password `compare123`, before taking the baseline snapshot. An incremental
+build preserves those records exactly as gameplay has evolved them. These are
+deliberately public test credentials, not secrets, and must never be reused
+outside this isolated comparison environment.
 
 This is not a byte-copy of `account/A/admin`. The build extracts the exact
 `BASE_GetFirstKey`, `CFileDB::{AddAccount,DBWriteAccount,DBReadAccount}`, and
@@ -118,8 +126,15 @@ not a private credential.
 
 ## Runtime order and readiness
 
-Start the complete stack, optionally restoring the deterministic baseline
-first, with:
+Start the complete stack while preserving its current gameplay state with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass `
+  -File tools/run_windows_servers.ps1 `
+  -Action Start
+```
+
+For a deterministic comparison run, explicitly restore the baseline first:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `
@@ -129,10 +144,11 @@ powershell -NoProfile -ExecutionPolicy Bypass `
 ```
 
 `run_windows_servers.ps1` accepts `-BuildRoot` for a non-default artifact. It
-verifies the sentinel, source-build hashes, and both CFileDB account hashes
-before launch. It starts DBSrv first, waits for 7514/8895, starts TMSrv, waits
-up to 180 seconds for 8281, and requires an established loopback connection
-from the TMSrv PID to DBSrv:7514. PIDs and evidence are written to
+verifies the sentinel, source-built executables, account-file existence and
+record size, but deliberately does not compare mutable server state with the
+baseline. It starts DBSrv first, waits for 7514/8895, starts TMSrv, waits up to
+180 seconds for 8281, and requires an established loopback connection from the
+TMSrv PID to DBSrv:7514. PIDs and evidence are written to
 `manifests/server-process-state.json`.
 
 Expected loopback topology:
@@ -170,7 +186,7 @@ executables.
 
 ## Baseline snapshot and restore
 
-Every successful build creates a pre-run snapshot under:
+A fresh build creates a pre-run snapshot under:
 
 ```text
 artifacts/server-stack/source-build/snapshots/baseline/DBSrv/run/
@@ -179,8 +195,9 @@ artifacts/server-stack/source-build/snapshots/baseline/DBSrv/run/
   capsule/
 ```
 
-The state manifest contains file sizes and SHA-256 hashes. Stop both servers and
-restore deterministically with:
+Incremental builds preserve this baseline as well as the evolving runtime
+state. The baseline manifest contains file sizes and SHA-256 hashes. Stop both
+servers and restore deterministically with:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass `

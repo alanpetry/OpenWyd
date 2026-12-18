@@ -233,8 +233,25 @@ SControlContainer::SControlContainer(TMScene* pScene)
 
 SControlContainer::~SControlContainer()
 {
+	// Controls unregister their render geometry through g_pCurrentScene.
+	// During a scene transition that global already names the destination,
+	// while this container still belongs to the retired scene.  Limit the
+	// ownership context switch to this UI teardown so derived scene
+	// destructors continue to observe the official destination scene.
+	TMScene* pPublishedScene = g_pCurrentScene;
+	SCursor* pPublishedCursor = g_pCursor;
+	SCursor* pOwnedCursor = m_pCursor;
+	g_pCurrentScene = m_pScene;
+	g_pCursor = pOwnedCursor;
+
 	SAFE_DELETE(m_pControlRoot);
 	SAFE_DELETE(m_pCursor);
+
+	g_pCurrentScene = pPublishedScene;
+	g_pCursor =
+		pPublishedCursor != pOwnedCursor ?
+		pPublishedCursor :
+		nullptr;
 }
 
 int SControlContainer::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX, int nY)
@@ -375,14 +392,15 @@ int SControlContainer::OnKeyUpEvent(unsigned int iKeyCode)
 
 	do
 	{
-		if (pCurrentControl->m_cDeleted && pCurrentControl->m_bVisible == 1)
+		if (!pCurrentControl->m_cDeleted && pCurrentControl->m_bVisible == 1)
 		{
 			if (pCurrentControl->OnKeyUpEvent(iKeyCode))
 				return 1;
 
 			if (pCurrentControl->m_pDown)
 			{
-				pCurrentControl = static_cast<SControl*>(m_pDown);
+				pCurrentControl =
+					static_cast<SControl*>(pCurrentControl->m_pDown);
 
 				continue;
 			}

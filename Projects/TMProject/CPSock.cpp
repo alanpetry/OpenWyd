@@ -7,6 +7,12 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <limits>
+
+#if defined(__EMSCRIPTEN__) || \
+	(defined(OPENWYD_COMPARE) && defined(_DEBUG))
+#define OPENWYD_COMPARE_INGRESS_BARRIER 1
+#endif
 
 #if defined(__EMSCRIPTEN__)
 #include <emscripten/emscripten.h>
@@ -49,6 +55,107 @@ struct WydSocketDebugState
 };
 
 WydSocketDebugState g_wyd_socket_debug;
+
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+constexpr unsigned int kWydCompareIngressProtocolVersion = 1;
+
+struct WydCompareIngressState
+{
+	bool enabled = false;
+	bool observationValid = false;
+	bool pending = false;
+	bool active = false;
+	unsigned int generation = 1;
+	unsigned int observedSocket = 0;
+	unsigned int observedAvailable = 0;
+	unsigned int observedCapacity = 0;
+	unsigned int armGeneration = 0;
+	unsigned int armSocket = 0;
+	unsigned long long frameId = 0;
+	unsigned int availableAtArm = 0;
+	unsigned int capacityAtArm = 0;
+	unsigned int quotaBytes = 0;
+	unsigned int consumedBytes = 0;
+	unsigned int remainingBytes = 0;
+};
+
+WydCompareIngressState g_wyd_compare_ingress;
+
+unsigned int WydCompareIngressAdvanceGeneration()
+{
+	++g_wyd_compare_ingress.generation;
+	if (g_wyd_compare_ingress.generation == 0)
+		g_wyd_compare_ingress.generation = 1;
+	return g_wyd_compare_ingress.generation;
+}
+
+CPSock* WydCompareIngressSocket()
+{
+	if (g_pSocketManager && g_pSocketManager->Sock)
+		return g_pSocketManager;
+	if (g_LoginSocket && g_LoginSocket->Sock)
+		return g_LoginSocket;
+	return nullptr;
+}
+
+unsigned int WydCompareIngressCapacity(const CPSock* socket)
+{
+	if (!socket || socket->nRecvPosition < 0 ||
+		socket->nRecvPosition >= RECV_BUFFER_SIZE)
+	{
+		return 0;
+	}
+	return static_cast<unsigned int>(
+		RECV_BUFFER_SIZE - socket->nRecvPosition);
+}
+
+int WydCompareIngressReadLimit(unsigned int socket, int requested)
+{
+	if (!g_wyd_compare_ingress.enabled)
+		return requested;
+	if (!g_wyd_compare_ingress.active || requested <= 0 ||
+		socket != g_wyd_compare_ingress.armSocket ||
+		g_wyd_compare_ingress.remainingBytes == 0)
+	{
+		return 0;
+	}
+
+	const unsigned int boundedRequested =
+		static_cast<unsigned int>(requested);
+	const unsigned int allowed =
+		boundedRequested < g_wyd_compare_ingress.remainingBytes
+			? boundedRequested
+			: g_wyd_compare_ingress.remainingBytes;
+	return static_cast<int>(allowed);
+}
+
+void WydCompareIngressRecordRead(unsigned int socket, int received)
+{
+	if (!g_wyd_compare_ingress.enabled ||
+		!g_wyd_compare_ingress.active ||
+		received <= 0 ||
+		socket != g_wyd_compare_ingress.armSocket)
+	{
+		return;
+	}
+
+	const unsigned int consumed = static_cast<unsigned int>(received);
+	g_wyd_compare_ingress.consumedBytes += consumed;
+	g_wyd_compare_ingress.remainingBytes =
+		consumed < g_wyd_compare_ingress.remainingBytes
+			? g_wyd_compare_ingress.remainingBytes - consumed
+			: 0;
+	g_wyd_compare_ingress.observationValid = false;
+}
+
+bool WydCompareIngressMayNotifyRead(unsigned int socket)
+{
+	return !g_wyd_compare_ingress.enabled ||
+		(g_wyd_compare_ingress.active &&
+		 socket == g_wyd_compare_ingress.armSocket &&
+		 g_wyd_compare_ingress.remainingBytes != 0);
+}
+#endif
 
 void WydSocketRecordConnectAttempt(const char* host, int port)
 {
@@ -113,6 +220,13 @@ void WydWasmNotifyRead(WydWasmSocket& sock)
 {
 	if (sock.read_notification_pending || sock.recv_buffer.empty())
 		return;
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+	if (!WydCompareIngressMayNotifyRead(
+		static_cast<unsigned int>(sock.handle)))
+	{
+		return;
+	}
+#endif
 
 	if (WydWasmPostSelectEvent(sock, FD_READ, 0))
 		sock.read_notification_pending = true;
@@ -200,6 +314,9 @@ bool WydWasmOnMessage(int, const EmscriptenWebSocketMessageEvent* event, void*)
 	for (std::uint32_t i = 0; i < event->numBytes; ++i)
 		it->second.recv_buffer.push_back(event->data[i]);
 	g_wyd_socket_debug.bytes_received += event->numBytes;
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+	g_wyd_compare_ingress.observationValid = false;
+#endif
 	g_wyd_socket_debug.wasm_recv_buffered =
 		static_cast<unsigned int>(it->second.recv_buffer.size());
 	WydWasmNotifyRead(it->second);
@@ -315,12 +432,27 @@ int WydSocketRecvBytes(unsigned int sock, char* data, int len)
 	if (wasm_sock.recv_buffer.empty())
 		return (wasm_sock.closed || wasm_sock.error) ? -1 : 0;
 
-	const int take = std::min<int>(len, static_cast<int>(wasm_sock.recv_buffer.size()));
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+	const int readLimit = WydCompareIngressReadLimit(sock, len);
+	if (readLimit <= 0)
+	{
+		g_wyd_socket_debug.wasm_read_notification_pending = 0;
+		return 0;
+	}
+#else
+	const int readLimit = len;
+#endif
+	const int take = std::min<int>(
+		readLimit,
+		static_cast<int>(wasm_sock.recv_buffer.size()));
 	for (int i = 0; i < take; ++i)
 	{
 		data[i] = static_cast<char>(wasm_sock.recv_buffer.front());
 		wasm_sock.recv_buffer.pop_front();
 	}
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+	WydCompareIngressRecordRead(sock, take);
+#endif
 	g_wyd_socket_debug.wasm_recv_buffered =
 		static_cast<unsigned int>(wasm_sock.recv_buffer.size());
 	WydWasmNotifyRead(wasm_sock);
@@ -372,6 +504,19 @@ int WydWasmSocketAsyncSelect(
 		WydWasmNotifyClose(sock, sock.error ? 1 : 0);
 	return 0;
 }
+
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+unsigned int WydCompareIngressRawAvailable(unsigned int socket)
+{
+	const auto it = g_wasm_sockets.find(socket);
+	if (it == g_wasm_sockets.end())
+		return 0;
+	const size_t available = it->second.recv_buffer.size();
+	return available > (std::numeric_limits<unsigned int>::max)()
+		? (std::numeric_limits<unsigned int>::max)()
+		: static_cast<unsigned int>(available);
+}
+#endif
 #else
 unsigned int WydSocketOpenForClient(const char* host, int port)
 {
@@ -408,8 +553,19 @@ int WydSocketSendBytes(unsigned int sock, const char* data, int len)
 
 int WydSocketRecvBytes(unsigned int sock, char* data, int len)
 {
-	const int received = recv(static_cast<SOCKET>(sock), data, len, 0);
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+	const int readLimit = WydCompareIngressReadLimit(sock, len);
+	if (readLimit <= 0)
+		return 0;
+#else
+	const int readLimit = len;
+#endif
+	const int received =
+		recv(static_cast<SOCKET>(sock), data, readLimit, 0);
 	if (received > 0) g_wyd_socket_debug.bytes_received += received;
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+	WydCompareIngressRecordRead(sock, received);
+#endif
 	return received;
 }
 
@@ -417,8 +573,224 @@ void WydSocketCloseHandle(unsigned int sock)
 {
 	closesocket(static_cast<SOCKET>(sock));
 }
+
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+unsigned int WydCompareIngressRawAvailable(unsigned int socket)
+{
+	u_long available = 0;
+	if (!socket ||
+		ioctlsocket(static_cast<SOCKET>(socket), FIONREAD, &available) ==
+			SOCKET_ERROR)
+	{
+		return 0;
+	}
+	return static_cast<unsigned int>(available);
+}
+#endif
+#endif
+
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+void WydCompareIngressObserve(
+	unsigned int& socket,
+	unsigned int& available,
+	unsigned int& capacity)
+{
+	CPSock* owner = WydCompareIngressSocket();
+	socket = owner ? owner->Sock : 0;
+	available = socket ? WydCompareIngressRawAvailable(socket) : 0;
+	capacity = WydCompareIngressCapacity(owner);
+
+	if (!g_wyd_compare_ingress.observationValid)
+	{
+		if (g_wyd_compare_ingress.observedSocket != socket ||
+			g_wyd_compare_ingress.observedAvailable != available ||
+			g_wyd_compare_ingress.observedCapacity != capacity)
+		{
+			WydCompareIngressAdvanceGeneration();
+		}
+		g_wyd_compare_ingress.observationValid = true;
+	}
+	else if (g_wyd_compare_ingress.observedSocket != socket ||
+		g_wyd_compare_ingress.observedAvailable != available ||
+		g_wyd_compare_ingress.observedCapacity != capacity)
+	{
+		WydCompareIngressAdvanceGeneration();
+	}
+
+	g_wyd_compare_ingress.observedSocket = socket;
+	g_wyd_compare_ingress.observedAvailable = available;
+	g_wyd_compare_ingress.observedCapacity = capacity;
+}
+
+void WydCompareIngressFillStatus(
+	WydCompareNetworkIngressStatus& status)
+{
+	unsigned int socket = 0;
+	unsigned int available = 0;
+	unsigned int capacity = 0;
+	WydCompareIngressObserve(socket, available, capacity);
+	status.protocolVersion = kWydCompareIngressProtocolVersion;
+	status.generation = g_wyd_compare_ingress.generation;
+	status.frameId = g_wyd_compare_ingress.frameId;
+	status.armGeneration = g_wyd_compare_ingress.armGeneration;
+	status.availableBytes = available;
+	status.capacityBytes = capacity;
+	status.availableAtArm = g_wyd_compare_ingress.availableAtArm;
+	status.capacityAtArm = g_wyd_compare_ingress.capacityAtArm;
+	status.quotaBytes = g_wyd_compare_ingress.quotaBytes;
+	status.consumedBytes = g_wyd_compare_ingress.consumedBytes;
+	status.remainingBytes = g_wyd_compare_ingress.remainingBytes;
+	status.armed =
+		g_wyd_compare_ingress.pending || g_wyd_compare_ingress.active;
+	status.active = g_wyd_compare_ingress.active;
+}
 #endif
 }
+
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+void WydCompareNetworkIngressEnable()
+{
+	if (g_wyd_compare_ingress.enabled)
+		return;
+	g_wyd_compare_ingress = WydCompareIngressState{};
+	g_wyd_compare_ingress.enabled = true;
+}
+
+bool WydCompareNetworkIngressQuery(
+	unsigned long long,
+	WydCompareNetworkIngressStatus* status)
+{
+	if (!status)
+		return false;
+	WydCompareNetworkIngressEnable();
+	WydCompareIngressFillStatus(*status);
+	return true;
+}
+
+int WydCompareNetworkIngressArm(
+	unsigned long long frameId,
+	unsigned int expectedGeneration,
+	unsigned int quotaBytes)
+{
+	WydCompareNetworkIngressEnable();
+	if (g_wyd_compare_ingress.active ||
+		(g_wyd_compare_ingress.pending &&
+		 g_wyd_compare_ingress.frameId != frameId))
+	{
+		return WYD_COMPARE_INGRESS_ARM_BUSY;
+	}
+
+	WydCompareNetworkIngressStatus status{};
+	WydCompareIngressFillStatus(status);
+	if (status.generation != expectedGeneration)
+		return WYD_COMPARE_INGRESS_ARM_STALE;
+	if (quotaBytes > status.availableBytes ||
+		quotaBytes > status.capacityBytes)
+	{
+		return WYD_COMPARE_INGRESS_ARM_QUOTA_EXCEEDED;
+	}
+
+	g_wyd_compare_ingress.pending = true;
+	g_wyd_compare_ingress.active = false;
+	g_wyd_compare_ingress.armGeneration = expectedGeneration;
+	g_wyd_compare_ingress.armSocket =
+		g_wyd_compare_ingress.observedSocket;
+	g_wyd_compare_ingress.frameId = frameId;
+	g_wyd_compare_ingress.availableAtArm = status.availableBytes;
+	g_wyd_compare_ingress.capacityAtArm = status.capacityBytes;
+	g_wyd_compare_ingress.quotaBytes = quotaBytes;
+	g_wyd_compare_ingress.consumedBytes = 0;
+	g_wyd_compare_ingress.remainingBytes = quotaBytes;
+	return WYD_COMPARE_INGRESS_ARMED;
+}
+
+bool WydCompareNetworkIngressHasPendingFrame(
+	unsigned long long frameId)
+{
+	return g_wyd_compare_ingress.enabled &&
+		g_wyd_compare_ingress.pending &&
+		!g_wyd_compare_ingress.active &&
+		g_wyd_compare_ingress.frameId == frameId;
+}
+
+bool WydCompareNetworkIngressBeginFrame(
+	unsigned long long frameId)
+{
+	if (!WydCompareNetworkIngressHasPendingFrame(frameId))
+		return false;
+
+	unsigned int socket = 0;
+	unsigned int available = 0;
+	unsigned int capacity = 0;
+	WydCompareIngressObserve(socket, available, capacity);
+	if (socket != g_wyd_compare_ingress.armSocket ||
+		available < g_wyd_compare_ingress.quotaBytes ||
+		capacity < g_wyd_compare_ingress.quotaBytes)
+	{
+		return false;
+	}
+
+	g_wyd_compare_ingress.pending = false;
+	g_wyd_compare_ingress.active = true;
+	g_wyd_compare_ingress.remainingBytes =
+		g_wyd_compare_ingress.quotaBytes;
+
+	if (g_wyd_compare_ingress.remainingBytes == 0 ||
+		g_wyd_compare_ingress.armSocket == 0)
+	{
+		return true;
+	}
+
+#if defined(__EMSCRIPTEN__)
+	auto it = g_wasm_sockets.find(g_wyd_compare_ingress.armSocket);
+	if (it != g_wasm_sockets.end())
+		WydWasmNotifyRead(it->second);
+#else
+	CPSock* owner = WydCompareIngressSocket();
+	const UINT message =
+		owner == g_LoginSocket ? WM_USER + 1 : WM_USER + 100;
+	if (owner && hWndMain)
+	{
+		PostMessageA(
+			hWndMain,
+			message,
+			static_cast<WPARAM>(owner->Sock),
+			static_cast<LPARAM>(WSAMAKESELECTREPLY(FD_READ, 0)));
+	}
+#endif
+	return true;
+}
+
+bool WydCompareNetworkIngressEndFrame(
+	unsigned long long frameId)
+{
+	if (!g_wyd_compare_ingress.enabled ||
+		!g_wyd_compare_ingress.active ||
+		g_wyd_compare_ingress.frameId != frameId)
+	{
+		return false;
+	}
+	g_wyd_compare_ingress.active = false;
+	g_wyd_compare_ingress.pending = false;
+	return true;
+}
+
+void WydCompareNetworkIngressCancel()
+{
+	if (!g_wyd_compare_ingress.enabled)
+		return;
+	g_wyd_compare_ingress.pending = false;
+	g_wyd_compare_ingress.active = false;
+	g_wyd_compare_ingress.armGeneration = 0;
+	g_wyd_compare_ingress.armSocket = 0;
+	g_wyd_compare_ingress.frameId = 0;
+	g_wyd_compare_ingress.availableAtArm = 0;
+	g_wyd_compare_ingress.capacityAtArm = 0;
+	g_wyd_compare_ingress.quotaBytes = 0;
+	g_wyd_compare_ingress.consumedBytes = 0;
+	g_wyd_compare_ingress.remainingBytes = 0;
+}
+#endif
 
 #if defined(__EMSCRIPTEN__)
 extern "C" int wyd_wasm_socket_async_select(
@@ -429,6 +801,131 @@ extern "C" int wyd_wasm_socket_async_select(
 {
 	return WydWasmSocketAsyncSelect(socket, window, message, events);
 }
+
+#if defined(OPENWYD_COMPARE_INGRESS_BARRIER)
+namespace
+{
+	WydCompareNetworkIngressStatus g_wyd_compare_ingress_export_status{};
+
+	unsigned long long WydCompareIngressFrameFromParts(
+		unsigned int low,
+		unsigned int high)
+	{
+		return (static_cast<unsigned long long>(high) << 32) |
+			static_cast<unsigned long long>(low);
+	}
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_protocol_version()
+{
+	return kWydCompareIngressProtocolVersion;
+}
+
+extern "C" int wyd_socket_compare_ingress_status(
+	unsigned int frameLow,
+	unsigned int frameHigh)
+{
+	return WydCompareNetworkIngressQuery(
+		WydCompareIngressFrameFromParts(frameLow, frameHigh),
+		&g_wyd_compare_ingress_export_status) ? 1 : 0;
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_generation()
+{
+	return g_wyd_compare_ingress_export_status.generation;
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_available()
+{
+	return g_wyd_compare_ingress_export_status.availableBytes;
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_capacity()
+{
+	return g_wyd_compare_ingress_export_status.capacityBytes;
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_armed()
+{
+	return g_wyd_compare_ingress_export_status.armed ? 1u : 0u;
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_active()
+{
+	return g_wyd_compare_ingress_export_status.active ? 1u : 0u;
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_frame_low()
+{
+	return static_cast<unsigned int>(
+		g_wyd_compare_ingress_export_status.frameId & 0xFFFFFFFFull);
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_frame_high()
+{
+	return static_cast<unsigned int>(
+		(g_wyd_compare_ingress_export_status.frameId >> 32) &
+		0xFFFFFFFFull);
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_arm_generation()
+{
+	return g_wyd_compare_ingress_export_status.armGeneration;
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_available_at_arm()
+{
+	return g_wyd_compare_ingress_export_status.availableAtArm;
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_capacity_at_arm()
+{
+	return g_wyd_compare_ingress_export_status.capacityAtArm;
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_quota()
+{
+	return g_wyd_compare_ingress_export_status.quotaBytes;
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_consumed()
+{
+	return g_wyd_compare_ingress_export_status.consumedBytes;
+}
+
+extern "C" unsigned int wyd_socket_compare_ingress_status_remaining()
+{
+	return g_wyd_compare_ingress_export_status.remainingBytes;
+}
+
+extern "C" int wyd_socket_compare_ingress_arm(
+	unsigned int frameLow,
+	unsigned int frameHigh,
+	unsigned int expectedGeneration,
+	unsigned int quotaBytes)
+{
+	return WydCompareNetworkIngressArm(
+		WydCompareIngressFrameFromParts(frameLow, frameHigh),
+		expectedGeneration,
+		quotaBytes);
+}
+
+extern "C" int wyd_socket_compare_ingress_begin(
+	unsigned int frameLow,
+	unsigned int frameHigh)
+{
+	return WydCompareNetworkIngressBeginFrame(
+		WydCompareIngressFrameFromParts(frameLow, frameHigh)) ? 1 : 0;
+}
+
+extern "C" int wyd_socket_compare_ingress_end(
+	unsigned int frameLow,
+	unsigned int frameHigh)
+{
+	return WydCompareNetworkIngressEndFrame(
+		WydCompareIngressFrameFromParts(frameLow, frameHigh)) ? 1 : 0;
+}
+#endif
 #endif
 
 unsigned char pKeyWord[512] = {

@@ -28,6 +28,7 @@
 #include <climits>
 #include <cstddef>
 #include <cmath>
+#include <crtdbg.h>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -50,6 +51,7 @@ namespace
 	constexpr DWORD kPipeBufferBytes = 64u * 1024u;
 	constexpr size_t kMaximumInputBytes = 64u * 1024u;
 	constexpr unsigned int kInputProtocolVersion = 1;
+	constexpr unsigned int kIngressProtocolVersion = 1;
 	constexpr WPARAM kInjectedMouseMessage = static_cast<WPARAM>(0x80000000u);
 	constexpr LPARAM kInjectedKeyMessage = static_cast<LPARAM>(0x02000000u);
 	constexpr unsigned long long kMaximumControlledTime =
@@ -207,6 +209,7 @@ namespace
 		g_compare.presentCapturePending = false;
 		g_compare.pendingCaptureResult = S_OK;
 		g_compare.pendingSnapshotWritten = false;
+		WydCompareNetworkIngressCancel();
 		ResetInjectedInputState();
 	}
 
@@ -236,6 +239,41 @@ namespace
 		std::ostringstream response;
 		response << "ERROR " << code << "\n";
 		SendLine(response.str());
+	}
+
+	void DrainQueuedSocketNotificationsBeforeStep()
+	{
+		if (!g_compare.window)
+			return;
+
+		MSG message{};
+		for (;;)
+		{
+			bool found = PeekMessageA(
+				&message,
+				g_compare.window,
+				WM_USER + 1,
+				WM_USER + 1,
+				PM_REMOVE) != FALSE;
+			if (!found)
+			{
+				found = PeekMessageA(
+					&message,
+					g_compare.window,
+					WM_USER + 100,
+					WM_USER + 100,
+					PM_REMOVE) != FALSE;
+			}
+			if (!found)
+				return;
+
+			// The ingress arm is pending but inactive here, so FD_READ
+			// traverses the original window procedure without copying bytes.
+			// Since the injected messages are already queued, any later
+			// socket notification is necessarily ordered behind them.
+			TranslateMessage(&message);
+			DispatchMessageA(&message);
+		}
 	}
 
 	bool ParseUnsigned(
@@ -608,6 +646,121 @@ namespace
 			return;
 		}
 
+		if (command == "INGRESS_STATUS")
+		{
+			std::string versionToken;
+			std::string frameToken;
+			std::string extra;
+			unsigned long long version = 0;
+			unsigned long long frameId = 0;
+			if (!(stream >> versionToken >> frameToken) ||
+				(stream >> extra) ||
+				!ParseUnsigned(versionToken, 0xFFFF, version) ||
+				version != kIngressProtocolVersion ||
+				!ParseUnsigned(
+					frameToken,
+					(std::numeric_limits<unsigned long long>::max)(),
+					frameId))
+			{
+				SendError("invalid_ingress_status");
+				return;
+			}
+			if (g_compare.stepPending || g_compare.frameActive)
+			{
+				SendError("ingress_status_while_busy");
+				return;
+			}
+
+			WydCompareNetworkIngressStatus status{};
+			if (!WydCompareNetworkIngressQuery(frameId, &status))
+			{
+				SendError("ingress_status_failed");
+				return;
+			}
+			std::ostringstream response;
+			response << "INGRESS_STATUS "
+				<< status.protocolVersion << " "
+				<< frameId << " "
+				<< status.generation << " "
+				<< status.availableBytes << " "
+				<< status.capacityBytes << " "
+				<< (status.armed ? 1 : 0) << "\n";
+			SendLine(response.str());
+			return;
+		}
+
+		if (command == "INGRESS_ARM")
+		{
+			std::string versionToken;
+			std::string frameToken;
+			std::string generationToken;
+			std::string quotaToken;
+			std::string extra;
+			unsigned long long version = 0;
+			unsigned long long frameId = 0;
+			unsigned long long generation = 0;
+			unsigned long long quota = 0;
+			if (!(stream >> versionToken >> frameToken >>
+					generationToken >> quotaToken) ||
+				(stream >> extra) ||
+				!ParseUnsigned(versionToken, 0xFFFF, version) ||
+				version != kIngressProtocolVersion ||
+				!ParseUnsigned(
+					frameToken,
+					(std::numeric_limits<unsigned long long>::max)(),
+					frameId) ||
+				!ParseUnsigned(generationToken, 0xFFFFFFFFull, generation) ||
+				!ParseUnsigned(quotaToken, 0xFFFFFFFFull, quota))
+			{
+				SendError("invalid_ingress_arm");
+				return;
+			}
+			if (g_compare.stepPending || g_compare.frameActive ||
+				(g_compare.hasLastAcceptedFrame &&
+				 frameId <= g_compare.lastAcceptedFrameId))
+			{
+				SendError("ingress_arm_not_future_or_busy");
+				return;
+			}
+
+			const int armResult = WydCompareNetworkIngressArm(
+				frameId,
+				static_cast<unsigned int>(generation),
+				static_cast<unsigned int>(quota));
+			if (armResult == WYD_COMPARE_INGRESS_ARMED)
+			{
+				std::ostringstream response;
+				response << "INGRESS_ARMED "
+					<< kIngressProtocolVersion << " "
+					<< frameId << " "
+					<< generation << " "
+					<< quota << "\n";
+				SendLine(response.str());
+				return;
+			}
+			if (armResult == WYD_COMPARE_INGRESS_ARM_STALE)
+			{
+				WydCompareNetworkIngressStatus status{};
+				WydCompareNetworkIngressQuery(frameId, &status);
+				std::ostringstream response;
+				response << "INGRESS_STALE "
+					<< status.protocolVersion << " "
+					<< frameId << " "
+					<< status.generation << " "
+					<< status.availableBytes << " "
+					<< status.capacityBytes << "\n";
+				SendLine(response.str());
+				return;
+			}
+			if (armResult == WYD_COMPARE_INGRESS_ARM_QUOTA_EXCEEDED)
+				SendError("ingress_quota_exceeded");
+			else if (armResult == WYD_COMPARE_INGRESS_ARM_BUSY)
+				SendError("ingress_arm_busy");
+			else
+				SendError("ingress_arm_failed");
+			return;
+		}
+
 		if (command != "STEP")
 		{
 			SendError("unknown_command");
@@ -642,6 +795,11 @@ namespace
 			SendError("step_not_monotonic_or_busy");
 			return;
 		}
+		if (!WydCompareNetworkIngressHasPendingFrame(frameId))
+		{
+			SendError("step_ingress_not_armed");
+			return;
+		}
 		if (g_compare.hasQueuedInputFrame &&
 			frameId != g_compare.queuedInputFrameId)
 		{
@@ -674,12 +832,19 @@ namespace
 				g_compare.queuedInputCount = 0;
 				g_compare.activeInputCount = 0;
 				g_compare.activeInputLastSequence = 0;
+				WydCompareNetworkIngressCancel();
 				SendError("input_post_failed_fatal");
 				if (IsWindow(g_compare.window))
 					PostMessageA(g_compare.window, WM_CLOSE, 0, 0);
 				return;
 			}
 		}
+
+		// Remove notifications that could have been queued before the injected
+		// input messages. BeginFrame posts a fresh FD_READ only after it opens
+		// the exact byte quota, preserving input-before-network order on both
+		// the native and WASM paths.
+		DrainQueuedSocketNotificationsBeforeStep();
 
 		// Posted messages cannot run on this thread until HandleCommand
 		// returns. Commit the controlled clock and frame only after every
@@ -1673,6 +1838,10 @@ namespace
 		const CPSock* socketManager = g_pSocketManager;
 		const TMCamera* camera =
 			objectManager ? objectManager->m_pCamera : nullptr;
+		WydCompareNetworkIngressStatus ingressStatus{};
+		const bool hasIngressStatus = WydCompareNetworkIngressQuery(
+			g_compare.activeFrameId,
+			&ingressStatus);
 
 		D3DVIEWPORT9 viewport{};
 		const bool hasViewport =
@@ -1837,7 +2006,30 @@ namespace
 			<< ",\"bytes_sent\":" << wyd_socket_bytes_sent()
 			<< ",\"bytes_received\":" << wyd_socket_bytes_received()
 			<< ",\"last_sent_opcode\":" << wyd_socket_last_sent_opcode()
-			<< ",\"last_received_opcode\":" << wyd_socket_last_recv_opcode();
+			<< ",\"last_received_opcode\":" << wyd_socket_last_recv_opcode()
+			<< ",\"ingress\":";
+		if (hasIngressStatus)
+		{
+			json << "{"
+				<< "\"protocol_version\":"
+				<< ingressStatus.protocolVersion
+				<< ",\"quota_bytes\":" << ingressStatus.quotaBytes
+				<< ",\"arm_generation\":"
+				<< ingressStatus.armGeneration
+				<< ",\"available_at_arm\":"
+				<< ingressStatus.availableAtArm
+				<< ",\"capacity_at_arm\":"
+				<< ingressStatus.capacityAtArm
+				<< ",\"consumed_bytes\":"
+				<< ingressStatus.consumedBytes
+				<< ",\"remaining_bytes\":"
+				<< ingressStatus.remainingBytes
+				<< "}";
+		}
+		else
+		{
+			json << "null";
+		}
 		if (g_compare.serverEndpointResolved)
 		{
 			json << ",\"resolved_server_host\":";
@@ -1919,6 +2111,23 @@ namespace
 	}
 }
 
+void OpenWydComparePrepareProcessFromEnvironment()
+{
+	static bool prepared = false;
+	if (prepared)
+		return;
+	prepared = true;
+
+	if (ReadEnvironment("OPENWYD_COMPARE_PIPE").empty())
+		return;
+
+	// The Debug UCRT overwrites the unused tail of secure-CRT string buffers
+	// with 0xFE. Release builds do not. Those bytes are part of fixed-size WYD
+	// packets, so leaving the Debug-only fill enabled changes their wire image
+	// even when the official NUL-terminated value is identical.
+	_CrtSetDebugFillThreshold(0);
+}
+
 bool OpenWydCompareArmRandomFromEnvironment()
 {
 	static bool attempted = false;
@@ -1964,6 +2173,7 @@ bool OpenWydCompareInitialize(HWND hWnd, unsigned int width, unsigned int height
 	if (!StartsWith(pipeName, "\\\\.\\pipe\\"))
 		pipeName = "\\\\.\\pipe\\" + pipeName;
 	g_compare.pipePath = pipeName;
+	WydCompareNetworkIngressEnable();
 
 	g_compare.artifactDirectory =
 		ReadEnvironment("OPENWYD_COMPARE_ARTIFACTS");
@@ -2065,6 +2275,15 @@ bool OpenWydCompareTryBeginFrame()
 		return true;
 	if (!g_compare.stepPending)
 		return false;
+	if (!WydCompareNetworkIngressBeginFrame(g_compare.pendingFrameId))
+	{
+		g_compare.stepPending = false;
+		g_compare.fatalProtocolError = true;
+		SendError("ingress_begin_failed_fatal");
+		if (IsWindow(g_compare.window))
+			PostMessageA(g_compare.window, WM_CLOSE, 0, 0);
+		return false;
+	}
 
 	g_compare.activeFrameId = g_compare.pendingFrameId;
 	g_compare.activeTimeMs = g_compare.pendingTimeMs;
@@ -2087,10 +2306,10 @@ bool OpenWydCompareTakePausedControlMessage(MSG* message)
 		return false;
 	}
 
-	// Do not remove game, input, timer, or socket messages while the gate is
-	// closed. In particular, WM_USER + 1/+100 must remain queued until a STEP
-	// has activated its controlled clock. Shutdown remains possible while
-	// paused without opening an implicit game tick.
+	// Payload ingress remains closed inside CPSock until an armed STEP begins,
+	// but socket notifications themselves must keep flowing while paused.
+	// Dispatching FD_READ with a closed ingress quota consumes no bytes, while
+	// FD_CLOSE can still tear the socket down immediately.
 	if (PeekMessageA(
 		message,
 		nullptr,
@@ -2101,12 +2320,32 @@ bool OpenWydCompareTakePausedControlMessage(MSG* message)
 		return true;
 	}
 
-	return g_compare.window &&
+	if (g_compare.window &&
 		PeekMessageA(
 			message,
 			g_compare.window,
 			WM_CLOSE,
 			WM_CLOSE,
+			PM_REMOVE))
+	{
+		return true;
+	}
+	if (g_compare.window &&
+		PeekMessageA(
+			message,
+			g_compare.window,
+			WM_USER + 1,
+			WM_USER + 1,
+			PM_REMOVE))
+	{
+		return true;
+	}
+	return g_compare.window &&
+		PeekMessageA(
+			message,
+			g_compare.window,
+			WM_USER + 100,
+			WM_USER + 100,
 			PM_REMOVE);
 }
 
@@ -2361,12 +2600,33 @@ void OpenWydCompareOnAfterPresent(HRESULT presentResult)
 	if (FAILED(presentResult))
 	{
 		g_compare.fatalProtocolError = true;
+		WydCompareNetworkIngressEndFrame(g_compare.activeFrameId);
 		g_compare.presentCapturePending = false;
 		g_compare.pendingCaptureResult = S_OK;
 		g_compare.pendingSnapshotWritten = false;
 		g_compare.frameActive = false;
 		SendError("present_failed_fatal");
 		OutputDebugStringA("OpenWydCompare: IDirect3DDevice9::Present failed.\n");
+		if (IsWindow(g_compare.window))
+			PostMessageA(g_compare.window, WM_CLOSE, 0, 0);
+		return;
+	}
+
+	WydCompareNetworkIngressStatus ingressStatus{};
+	if (!WydCompareNetworkIngressQuery(
+			g_compare.activeFrameId,
+			&ingressStatus) ||
+		!ingressStatus.active ||
+		ingressStatus.frameId != g_compare.activeFrameId ||
+		ingressStatus.consumedBytes != ingressStatus.quotaBytes)
+	{
+		g_compare.fatalProtocolError = true;
+		WydCompareNetworkIngressEndFrame(g_compare.activeFrameId);
+		g_compare.presentCapturePending = false;
+		g_compare.pendingCaptureResult = S_OK;
+		g_compare.pendingSnapshotWritten = false;
+		g_compare.frameActive = false;
+		SendError("ingress_quota_not_consumed_fatal");
 		if (IsWindow(g_compare.window))
 			PostMessageA(g_compare.window, WM_CLOSE, 0, 0);
 		return;
@@ -2381,7 +2641,19 @@ void OpenWydCompareOnAfterPresent(HRESULT presentResult)
 		<< static_cast<unsigned long>(g_compare.pendingCaptureResult)
 		<< std::dec << " "
 		<< (g_compare.pendingSnapshotWritten ? 1 : 0)
-		<< "\n";
+			<< "\n";
+	if (!WydCompareNetworkIngressEndFrame(g_compare.activeFrameId))
+	{
+		g_compare.fatalProtocolError = true;
+		g_compare.presentCapturePending = false;
+		g_compare.pendingCaptureResult = S_OK;
+		g_compare.pendingSnapshotWritten = false;
+		g_compare.frameActive = false;
+		SendError("ingress_end_failed_fatal");
+		if (IsWindow(g_compare.window))
+			PostMessageA(g_compare.window, WM_CLOSE, 0, 0);
+		return;
+	}
 	SendLine(response.str());
 
 	g_compare.presentCapturePending = false;
@@ -2472,6 +2744,7 @@ void OpenWydCompareShutdown()
 	g_compare.pendingSnapshotWritten = false;
 	g_compare.hasQueuedInputFrame = false;
 	g_compare.queuedInputCount = 0;
+	WydCompareNetworkIngressCancel();
 	ResetInjectedInputState();
 	g_compare.input.clear();
 	g_compare.queuedInputs.clear();

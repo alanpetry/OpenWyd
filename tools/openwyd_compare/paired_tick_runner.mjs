@@ -25,10 +25,13 @@ import { pathToFileURL } from "node:url";
 const CAPTURE_WIDTH = 800;
 const CAPTURE_HEIGHT = 600;
 const INPUT_PROTOCOL_VERSION = 1;
+const INGRESS_PROTOCOL_VERSION = 1;
 const MAX_FRAME_ID = (1n << 64n) - 1n;
 const MAX_TIME_MS = 0xffff_ffff;
 const MAX_RANDOM_SEED = 0xffff_ffff;
 const DEFAULT_MAX_WASM_PUMPS = 4096;
+const FIELD_TARGET = "field";
+const FIELD_TARGET_CONSECUTIVE_FRAMES = 3;
 
 const WM_KEYDOWN = 0x0100;
 const WM_KEYUP = 0x0101;
@@ -98,6 +101,30 @@ export function parseRandomSeed(value) {
 
 export function nativeRandomSeedCommand(seed) {
   return `RANDOM_SEED ${parseRandomSeed(seed)}`;
+}
+
+export function nativeIngressStatusCommand(frameId) {
+  return `INGRESS_STATUS ${INGRESS_PROTOCOL_VERSION} ${unsignedFrameId(
+    frameId,
+    "ingress status frame id",
+  ).toString(10)}`;
+}
+
+export function nativeIngressArmCommand(frameId, generation, quotaBytes) {
+  const normalizedGeneration = unsignedInteger(
+    generation,
+    MAX_TIME_MS,
+    "ingress generation",
+  );
+  const normalizedQuota = unsignedInteger(
+    quotaBytes,
+    MAX_TIME_MS,
+    "ingress quota",
+  );
+  return `INGRESS_ARM ${INGRESS_PROTOCOL_VERSION} ${unsignedFrameId(
+    frameId,
+    "ingress arm frame id",
+  ).toString(10)} ${normalizedGeneration} ${normalizedQuota}`;
 }
 
 export function unsignedFrameId(value, name = "frame id") {
@@ -587,6 +614,67 @@ export function parseNativeEvent(line) {
     };
   }
 
+  if (kind === "INGRESS_STATUS" && fields.length === 7) {
+    const version = decimal(fields[1], 0xffffn, "ingress protocol version");
+    if (version !== BigInt(INGRESS_PROTOCOL_VERSION)) {
+      throw new Error(`unsupported ingress protocol version ${version}`);
+    }
+    return {
+      kind,
+      version: Number(version),
+      frameId: decimal(fields[2], MAX_FRAME_ID, "ingress frame id"),
+      generation: Number(
+        decimal(fields[3], 0xffff_ffffn, "ingress generation"),
+      ),
+      availableBytes: Number(
+        decimal(fields[4], 0xffff_ffffn, "ingress available bytes"),
+      ),
+      capacityBytes: Number(
+        decimal(fields[5], 0xffff_ffffn, "ingress capacity bytes"),
+      ),
+      armed: Number(decimal(fields[6], 1n, "ingress armed")) === 1,
+    };
+  }
+
+  if (kind === "INGRESS_ARMED" && fields.length === 5) {
+    const version = decimal(fields[1], 0xffffn, "ingress protocol version");
+    if (version !== BigInt(INGRESS_PROTOCOL_VERSION)) {
+      throw new Error(`unsupported ingress protocol version ${version}`);
+    }
+    return {
+      kind,
+      version: Number(version),
+      frameId: decimal(fields[2], MAX_FRAME_ID, "ingress frame id"),
+      generation: Number(
+        decimal(fields[3], 0xffff_ffffn, "ingress generation"),
+      ),
+      quotaBytes: Number(
+        decimal(fields[4], 0xffff_ffffn, "ingress quota bytes"),
+      ),
+    };
+  }
+
+  if (kind === "INGRESS_STALE" && fields.length === 6) {
+    const version = decimal(fields[1], 0xffffn, "ingress protocol version");
+    if (version !== BigInt(INGRESS_PROTOCOL_VERSION)) {
+      throw new Error(`unsupported ingress protocol version ${version}`);
+    }
+    return {
+      kind,
+      version: Number(version),
+      frameId: decimal(fields[2], MAX_FRAME_ID, "ingress frame id"),
+      generation: Number(
+        decimal(fields[3], 0xffff_ffffn, "ingress generation"),
+      ),
+      availableBytes: Number(
+        decimal(fields[4], 0xffff_ffffn, "ingress available bytes"),
+      ),
+      capacityBytes: Number(
+        decimal(fields[5], 0xffff_ffffn, "ingress capacity bytes"),
+      ),
+    };
+  }
+
   if (kind === "ERROR" && fields.length === 2) {
     return { kind, code: fields[1] };
   }
@@ -784,6 +872,185 @@ export function prepareAndBootWasmClient({ randomSeed, startTimeMs }) {
   };
 }
 
+export function queryWasmNetworkIngress({ frameId }) {
+  const module = globalThis.Module;
+  if (!module) throw new Error("WASM Module is unavailable");
+  const required = [
+    "_wyd_socket_compare_ingress_protocol_version",
+    "_wyd_socket_compare_ingress_status",
+    "_wyd_socket_compare_ingress_status_generation",
+    "_wyd_socket_compare_ingress_status_available",
+    "_wyd_socket_compare_ingress_status_capacity",
+    "_wyd_socket_compare_ingress_status_armed",
+  ];
+  const missing = required.find((name) => typeof module[name] !== "function");
+  if (missing) {
+    throw new Error(`WASM network-ingress export ${missing} is unavailable`);
+  }
+  const normalized = BigInt(frameId);
+  if (normalized < 0n || normalized > ((1n << 64n) - 1n)) {
+    throw new Error("WASM ingress frame id is outside uint64 range");
+  }
+  const low = Number(normalized & 0xffff_ffffn) >>> 0;
+  const high = Number((normalized >> 32n) & 0xffff_ffffn) >>> 0;
+  const version =
+    module._wyd_socket_compare_ingress_protocol_version() >>> 0;
+  if (version !== 1) {
+    throw new Error(`unsupported WASM ingress protocol version ${version}`);
+  }
+  if (module._wyd_socket_compare_ingress_status(low, high) !== 1) {
+    throw new Error("WASM network-ingress status query failed");
+  }
+  return {
+    version,
+    frameId: normalized.toString(10),
+    generation:
+      module._wyd_socket_compare_ingress_status_generation() >>> 0,
+    availableBytes:
+      module._wyd_socket_compare_ingress_status_available() >>> 0,
+    capacityBytes:
+      module._wyd_socket_compare_ingress_status_capacity() >>> 0,
+    armed: module._wyd_socket_compare_ingress_status_armed() === 1,
+  };
+}
+
+export function armWasmNetworkIngress({
+  frameId,
+  generation,
+  quotaBytes,
+}) {
+  const module = globalThis.Module;
+  if (
+    !module ||
+    typeof module._wyd_socket_compare_ingress_arm !== "function"
+  ) {
+    throw new Error("WASM network-ingress arm export is unavailable");
+  }
+  const normalized = BigInt(frameId);
+  if (normalized < 0n || normalized > ((1n << 64n) - 1n)) {
+    throw new Error("WASM ingress frame id is outside uint64 range");
+  }
+  const low = Number(normalized & 0xffff_ffffn) >>> 0;
+  const high = Number((normalized >> 32n) & 0xffff_ffffn) >>> 0;
+  return module._wyd_socket_compare_ingress_arm(
+    low,
+    high,
+    generation >>> 0,
+    quotaBytes >>> 0,
+  );
+}
+
+export async function armPairedNetworkIngress({
+  frameId,
+  native,
+  page,
+  timeoutMs,
+  maxAttempts = 32,
+}) {
+  const normalizedFrame = unsignedFrameId(
+    frameId,
+    "paired ingress frame id",
+  );
+  if (
+    !native ||
+    typeof native.send !== "function" ||
+    typeof native.next !== "function" ||
+    !page ||
+    typeof page.evaluate !== "function"
+  ) {
+    throw new Error("paired network ingress requires native and page channels");
+  }
+  unsignedInteger(maxAttempts, 1024, "ingress arm max attempts");
+  if (maxAttempts === 0) {
+    throw new Error("ingress arm max attempts must be greater than zero");
+  }
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    native.send(nativeIngressStatusCommand(normalizedFrame));
+    const [nativeStatus, wasmStatus] = await Promise.all([
+      native.expect("INGRESS_STATUS", timeoutMs),
+      page.evaluate(queryWasmNetworkIngress, {
+        frameId: normalizedFrame.toString(10),
+      }),
+    ]);
+    if (
+      nativeStatus.frameId !== normalizedFrame ||
+      wasmStatus.frameId !== normalizedFrame.toString(10)
+    ) {
+      throw new Error("network-ingress status frame does not match request");
+    }
+    const quotaBytes = Math.min(
+      nativeStatus.availableBytes,
+      nativeStatus.capacityBytes,
+      wasmStatus.availableBytes,
+      wasmStatus.capacityBytes,
+    );
+
+    native.send(
+      nativeIngressArmCommand(
+        normalizedFrame,
+        nativeStatus.generation,
+        quotaBytes,
+      ),
+    );
+    const [nativeArm, wasmArmResult] = await Promise.all([
+      native.next(timeoutMs),
+      page.evaluate(armWasmNetworkIngress, {
+        frameId: normalizedFrame.toString(10),
+        generation: wasmStatus.generation,
+        quotaBytes,
+      }),
+    ]);
+    if (nativeArm.kind === "ERROR") {
+      throw new Error(
+        `native bridge rejected network ingress: ${nativeArm.code}`,
+      );
+    }
+    if (
+      !["INGRESS_ARMED", "INGRESS_STALE"].includes(nativeArm.kind)
+    ) {
+      throw new Error(
+        `expected native ingress arm response, received ${nativeArm.kind}`,
+      );
+    }
+    if (![1, 2].includes(wasmArmResult)) {
+      throw new Error(
+        `WASM network ingress arm failed with result ${wasmArmResult}`,
+      );
+    }
+    if (nativeArm.kind === "INGRESS_ARMED" && wasmArmResult === 1) {
+      if (
+        nativeArm.frameId !== normalizedFrame ||
+        nativeArm.generation !== nativeStatus.generation ||
+        nativeArm.quotaBytes !== quotaBytes
+      ) {
+        throw new Error("native ingress arm acknowledgment is inconsistent");
+      }
+      return {
+        protocol_version: INGRESS_PROTOCOL_VERSION,
+        frame_id: comparableFrameId(normalizedFrame),
+        quota_bytes: quotaBytes,
+        attempt_count: attempt,
+        native: {
+          generation: nativeStatus.generation,
+          available_bytes: nativeStatus.availableBytes,
+          capacity_bytes: nativeStatus.capacityBytes,
+          already_armed: nativeStatus.armed,
+        },
+        wasm: {
+          generation: wasmStatus.generation,
+          available_bytes: wasmStatus.availableBytes,
+          capacity_bytes: wasmStatus.capacityBytes,
+          already_armed: wasmStatus.armed,
+        },
+      };
+    }
+  }
+  throw new Error(
+    `network ingress changed during ${maxAttempts} consecutive arm attempts`,
+  );
+}
+
 export function createBrowserErrorMonitor(page) {
   if (!page || typeof page.on !== "function") {
     throw new Error("Playwright page does not support event monitoring");
@@ -943,6 +1210,7 @@ export function createPairedReleaseBarrier({ native }) {
 export async function executeWasmTick({
   frameId,
   maxPumps = 4096,
+  networkIngress = null,
   selector,
   timeMs,
   wasmInputs = [],
@@ -996,6 +1264,23 @@ export async function executeWasmTick({
       `WASM pre-UI 3D state latch export ${missingCompare3DStateExport} is unavailable`,
     );
   }
+  const gdiFontAtlasExports = [
+    "_wyd_gdi_font_atlas_loaded",
+    "_wyd_gdi_font_atlas_textout_calls",
+    "_wyd_gdi_font_atlas_fallback_calls",
+    "_wyd_gdi_font_atlas_last_width",
+    "_wyd_gdi_font_atlas_last_alpha_hash_lo",
+    "_wyd_gdi_font_atlas_last_alpha_hash_hi",
+    "_wyd_gdi_font_atlas_last_alpha_histogram",
+  ];
+  const missingGdiFontAtlasExport = gdiFontAtlasExports.find(
+    (name) => typeof module[name] !== "function",
+  );
+  if (missingGdiFontAtlasExport) {
+    throw new Error(
+      `WASM GDI font-atlas export ${missingGdiFontAtlasExport} is unavailable`,
+    );
+  }
   const canvas = globalThis.document?.querySelector(selector);
   if (
     !canvas ||
@@ -1017,6 +1302,9 @@ export async function executeWasmTick({
     const value = invoke(name, ...args);
     return value === null ? null : value >>> 0;
   };
+  const gdiFontTextoutCallsBefore = readUint32(
+    "_wyd_gdi_font_atlas_textout_calls",
+  );
 
   const expectedTimeMs = timeMs >>> 0;
   module._wyd_debug_set_fake_time(expectedTimeMs);
@@ -1029,6 +1317,59 @@ export async function executeWasmTick({
       `WASM fake time ${observedTimeBeforeInputs} does not match requested frame time ${expectedTimeMs}`,
     );
   }
+
+  let ingressFrameLow = 0;
+  let ingressFrameHigh = 0;
+  let ingressAfter = null;
+  if (networkIngress !== null) {
+    if (
+      !networkIngress ||
+      typeof networkIngress !== "object" ||
+      Array.isArray(networkIngress) ||
+      String(networkIngress.frame_id) !== String(frameId) ||
+      networkIngress.protocol_version !== 1 ||
+      !Number.isInteger(networkIngress.quota_bytes) ||
+      networkIngress.quota_bytes < 0 ||
+      networkIngress.quota_bytes > 0xffff_ffff ||
+      !Number.isInteger(networkIngress.wasm?.generation)
+    ) {
+      throw new Error("WASM network-ingress descriptor is invalid");
+    }
+    const ingressExports = [
+      "_wyd_socket_compare_ingress_begin",
+      "_wyd_socket_compare_ingress_end",
+      "_wyd_socket_compare_ingress_status",
+      "_wyd_socket_compare_ingress_status_active",
+      "_wyd_socket_compare_ingress_status_frame_low",
+      "_wyd_socket_compare_ingress_status_frame_high",
+      "_wyd_socket_compare_ingress_status_arm_generation",
+      "_wyd_socket_compare_ingress_status_quota",
+      "_wyd_socket_compare_ingress_status_consumed",
+      "_wyd_socket_compare_ingress_status_remaining",
+    ];
+    const missingIngressExport = ingressExports.find(
+      (name) => typeof module[name] !== "function",
+    );
+    if (missingIngressExport) {
+      throw new Error(
+        `WASM network-ingress export ${missingIngressExport} is unavailable`,
+      );
+    }
+    const normalizedIngressFrame = BigInt(String(frameId));
+    ingressFrameLow =
+      Number(normalizedIngressFrame & 0xffff_ffffn) >>> 0;
+    ingressFrameHigh =
+      Number((normalizedIngressFrame >> 32n) & 0xffff_ffffn) >>> 0;
+    if (
+      module._wyd_socket_compare_ingress_begin(
+        ingressFrameLow,
+        ingressFrameHigh,
+      ) !== 1
+    ) {
+      throw new Error("WASM network ingress did not begin for this frame");
+    }
+  }
+
   if (!Array.isArray(wasmInputs)) {
     throw new Error("wasmInputs must be an array");
   }
@@ -1145,6 +1486,55 @@ export async function executeWasmTick({
     );
   }
 
+  if (networkIngress !== null) {
+    if (
+      module._wyd_socket_compare_ingress_status(
+        ingressFrameLow,
+        ingressFrameHigh,
+      ) !== 1
+    ) {
+      throw new Error("WASM network-ingress completion status failed");
+    }
+    ingressAfter = {
+      active:
+        module._wyd_socket_compare_ingress_status_active() === 1,
+      frame_low:
+        module._wyd_socket_compare_ingress_status_frame_low() >>> 0,
+      frame_high:
+        module._wyd_socket_compare_ingress_status_frame_high() >>> 0,
+      arm_generation:
+        module._wyd_socket_compare_ingress_status_arm_generation() >>> 0,
+      quota_bytes:
+        module._wyd_socket_compare_ingress_status_quota() >>> 0,
+      consumed_bytes:
+        module._wyd_socket_compare_ingress_status_consumed() >>> 0,
+      remaining_bytes:
+        module._wyd_socket_compare_ingress_status_remaining() >>> 0,
+    };
+    if (
+      !ingressAfter.active ||
+      ingressAfter.frame_low !== ingressFrameLow ||
+      ingressAfter.frame_high !== ingressFrameHigh ||
+      ingressAfter.arm_generation !==
+        (networkIngress.wasm.generation >>> 0) ||
+      ingressAfter.quota_bytes !== networkIngress.quota_bytes ||
+      ingressAfter.consumed_bytes !== networkIngress.quota_bytes ||
+      ingressAfter.remaining_bytes !== 0
+    ) {
+      throw new Error(
+        `WASM network ingress did not consume its exact ${networkIngress.quota_bytes}-byte quota`,
+      );
+    }
+    if (
+      module._wyd_socket_compare_ingress_end(
+        ingressFrameLow,
+        ingressFrameHigh,
+      ) !== 1
+    ) {
+      throw new Error("WASM network ingress did not end for this frame");
+    }
+  }
+
   const presentStateSequenceAfter =
     module._wyd_compare_present_state_sequence() >>> 0;
   const presentStateSequenceDelta =
@@ -1214,6 +1604,68 @@ export async function executeWasmTick({
   if (glErrorTotal !== 0) {
     throw new Error(
       `WASM frame has gl_error_total=${glErrorTotal}; expected exactly 0`,
+    );
+  }
+
+  const gdiFontTextoutCallsAfter = readUint32(
+    "_wyd_gdi_font_atlas_textout_calls",
+  );
+  const gdiFontTextoutCallsDelta =
+    (gdiFontTextoutCallsAfter - gdiFontTextoutCallsBefore) >>> 0;
+  const gdiFontLastValid = gdiFontTextoutCallsDelta > 0;
+  const gdiFontAlphaHistogram = gdiFontLastValid
+    ? Array.from(
+        { length: 16 },
+        (_, alpha) => invoke(
+          "_wyd_gdi_font_atlas_last_alpha_histogram",
+          alpha,
+        ),
+      )
+    : null;
+  const gdiFontAtlas = {
+    loaded: invoke("_wyd_gdi_font_atlas_loaded"),
+    textout_calls: gdiFontTextoutCallsAfter,
+    textout_calls_before: gdiFontTextoutCallsBefore,
+    textout_calls_after: gdiFontTextoutCallsAfter,
+    textout_calls_delta: gdiFontTextoutCallsDelta,
+    fallback_calls: readUint32("_wyd_gdi_font_atlas_fallback_calls"),
+    last_valid: gdiFontLastValid,
+    last_width: gdiFontLastValid
+      ? readUint32("_wyd_gdi_font_atlas_last_width")
+      : null,
+    last_alpha_hash_lo: gdiFontLastValid
+      ? readUint32("_wyd_gdi_font_atlas_last_alpha_hash_lo")
+      : null,
+    last_alpha_hash_hi: gdiFontLastValid
+      ? readUint32("_wyd_gdi_font_atlas_last_alpha_hash_hi")
+      : null,
+    last_alpha_histogram: gdiFontAlphaHistogram,
+  };
+  if (gdiFontAtlas.loaded !== 1) {
+    throw new Error(
+      `WASM mandatory GDI font atlas is not loaded (value=${gdiFontAtlas.loaded})`,
+    );
+  }
+  if (gdiFontAtlas.fallback_calls !== 0) {
+    throw new Error(
+      `WASM official text pipeline used ${gdiFontAtlas.fallback_calls} approximate font fallbacks`,
+    );
+  }
+  if (
+    gdiFontLastValid &&
+    gdiFontAlphaHistogram.some(
+      (count) => !Number.isInteger(count) || count < 0,
+    )
+  ) {
+    throw new Error("WASM GDI font-atlas alpha histogram is invalid");
+  }
+  if (
+    gdiFontLastValid &&
+    gdiFontAlphaHistogram.reduce((sum, count) => sum + count, 0) !==
+      gdiFontAtlas.last_width * 16
+  ) {
+    throw new Error(
+      "WASM GDI font-atlas alpha histogram does not match the last rendered text extent",
     );
   }
 
@@ -1327,6 +1779,21 @@ export async function executeWasmTick({
         bytes_received: invoke("_wyd_socket_bytes_received"),
         last_sent_opcode: invoke("_wyd_socket_last_sent_opcode"),
         last_received_opcode: invoke("_wyd_socket_last_recv_opcode"),
+        ingress:
+          networkIngress === null
+            ? null
+            : {
+                protocol_version: networkIngress.protocol_version,
+                quota_bytes: networkIngress.quota_bytes,
+                arm_attempt_count: networkIngress.attempt_count,
+                arm_generation: networkIngress.wasm.generation,
+                available_at_arm:
+                  networkIngress.wasm.available_bytes,
+                capacity_at_arm:
+                  networkIngress.wasm.capacity_bytes,
+                consumed_bytes: ingressAfter.consumed_bytes,
+                remaining_bytes: ingressAfter.remaining_bytes,
+              },
       },
       extensions: {
         wasm: {
@@ -1344,6 +1811,7 @@ export async function executeWasmTick({
                 },
           run_tick_pumps: pumpCount,
           png_encoding: "canvas.toDataURL",
+          gdi_font_atlas: gdiFontAtlas,
           present_state_latch: {
             capture_point: "after_EndScene_before_Present",
             sequence_before: presentStateSequenceBefore,
@@ -1489,6 +1957,7 @@ export async function releasePairedFrame({
   frameId,
   maxWasmPumps,
   native,
+  networkIngress,
   page,
   selector,
   timeMs,
@@ -1504,6 +1973,13 @@ export async function releasePairedFrame({
   ) {
     throw new Error("paired frame requires an installed release barrier");
   }
+  if (
+    !networkIngress ||
+    typeof networkIngress !== "object" ||
+    String(networkIngress.frame_id) !== String(frameId)
+  ) {
+    throw new Error("paired frame requires armed matching network ingress");
+  }
   const release = releaseBarrier.arm(frameId, timeMs);
   let wasm;
   let nativeReleasedAtMs;
@@ -1511,6 +1987,7 @@ export async function releasePairedFrame({
     wasm = await page.evaluate(executeWasmTick, {
       frameId: comparableFrameId(frameId),
       maxPumps: maxWasmPumps,
+      networkIngress,
       release,
       selector,
       timeMs,
@@ -1547,7 +2024,20 @@ export async function releasePairedFrame({
   return { accepted, nativeReleasedAtMs, presented, wasm };
 }
 
-function parseArguments(argv) {
+export function parseRequiredTarget(value) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error("--require-target requires a non-empty target name");
+  }
+  const target = value.trim().toLowerCase();
+  if (target !== FIELD_TARGET) {
+    throw new Error(
+      `unsupported required target ${JSON.stringify(value)}; supported targets: ${FIELD_TARGET}`,
+    );
+  }
+  return target;
+}
+
+export function parseArguments(argv) {
   const options = {
     actionsJson: null,
     browser: "chromium",
@@ -1558,6 +2048,7 @@ function parseArguments(argv) {
     launchArgs: [],
     maxWasmPumps: DEFAULT_MAX_WASM_PUMPS,
     randomSeed: null,
+    requireTarget: null,
     selector: "#canvas",
     tickMs: 16,
     timeStartMs: 0,
@@ -1573,6 +2064,7 @@ function parseArguments(argv) {
     ["--output", "output"],
     ["--pipe", "pipe"],
     ["--random-seed", "randomSeed"],
+    ["--require-target", "requireTarget"],
     ["--selector", "selector"],
     ["--tick-ms", "tickMs"],
     ["--time-start-ms", "timeStartMs"],
@@ -1625,6 +2117,9 @@ function parseArguments(argv) {
   if (options.randomSeed !== null) {
     options.randomSeed = parseRandomSeed(options.randomSeed);
   }
+  if (options.requireTarget !== null) {
+    options.requireTarget = parseRequiredTarget(options.requireTarget);
+  }
   options.frameStart = unsignedFrameId(options.frameStart, "frameStart");
   const finalFrame = options.frameStart + BigInt(options.frameCount - 1);
   if (finalFrame > MAX_FRAME_ID) throw new Error("frame range exceeds uint64");
@@ -1648,6 +2143,242 @@ function comparableFrameId(frameId) {
   return frameId <= BigInt(Number.MAX_SAFE_INTEGER)
     ? Number(frameId)
     : frameId.toString(10);
+}
+
+function fieldTargetSideObservation(snapshot, side) {
+  if (side !== "native" && side !== "wasm") {
+    throw new Error(`unsupported target-observation side ${JSON.stringify(side)}`);
+  }
+  const state = snapshot?.state ?? {};
+  const field =
+    snapshot?.extensions?.[side]?.field_observation ?? {};
+  const network = snapshot?.network ?? {};
+  const socketRequired = side === "native";
+  const socket = Object.hasOwn(network, "socket") ? network.socket : null;
+  const unmet = [];
+
+  const requireValue = (actual, expected, label) => {
+    if (actual !== expected) unmet.push(`${label}=${expected}`);
+  };
+  requireValue(state.game, 0, "state.game");
+  requireValue(state.scene, 30000, "state.scene");
+  requireValue(
+    field.debug_fixture_used,
+    0,
+    "field_observation.debug_fixture_used",
+  );
+  requireValue(field.initialized, 1, "field_observation.initialized");
+  requireValue(field.has_ground, 1, "field_observation.has_ground");
+  requireValue(field.has_my_human, 1, "field_observation.has_my_human");
+  requireValue(field.critical_error, 0, "field_observation.critical_error");
+  requireValue(network.connect_result, 1, "network.connect_result");
+  requireValue(network.last_error, 0, "network.last_error");
+  if (socketRequired && (!Number.isInteger(socket) || socket === 0)) {
+    unmet.push("network.socket!=0");
+  }
+
+  return {
+    matched: unmet.length === 0,
+    unmet,
+    state: {
+      game: state.game ?? null,
+      scene: state.scene ?? null,
+    },
+    field_observation: {
+      debug_fixture_used: field.debug_fixture_used ?? null,
+      initialized: field.initialized ?? null,
+      has_ground: field.has_ground ?? null,
+      has_my_human: field.has_my_human ?? null,
+      critical_error: field.critical_error ?? null,
+    },
+    network: {
+      connected:
+        network.connect_result === 1 &&
+        network.last_error === 0 &&
+        (!socketRequired || (Number.isInteger(socket) && socket !== 0)),
+      connect_result: network.connect_result ?? null,
+      last_error: network.last_error ?? null,
+      socket,
+      socket_required: socketRequired,
+    },
+  };
+}
+
+const REQUIRED_TARGET_DEFINITIONS = new Map([
+  [
+    FIELD_TARGET,
+    {
+      requiredConsecutiveFrames: FIELD_TARGET_CONSECUTIVE_FRAMES,
+      observeSide: fieldTargetSideObservation,
+      requirements: {
+        state: {
+          game: 0,
+          scene: 30000,
+        },
+        field_observation: {
+          debug_fixture_used: 0,
+          initialized: 1,
+          has_ground: 1,
+          has_my_human: 1,
+          critical_error: 0,
+        },
+        network: {
+          connect_result: 1,
+          last_error: 0,
+          native_socket_nonzero: true,
+        },
+      },
+    },
+  ],
+]);
+
+export function createTargetAcceptanceTracker(target) {
+  const normalizedTarget = parseRequiredTarget(target);
+  const definition = REQUIRED_TARGET_DEFINITIONS.get(normalizedTarget);
+  return {
+    target: normalizedTarget,
+    definition,
+    observedFrameCount: 0,
+    currentConsecutiveFrames: 0,
+    currentStartFrame: null,
+    maximumConsecutiveFrames: 0,
+    bestRange: null,
+    reached: false,
+    reachedRange: null,
+    lastObservation: null,
+    lastMismatch: null,
+  };
+}
+
+export function observeTargetAcceptance(
+  tracker,
+  {
+    frameId,
+    nativeSnapshot,
+    timeMs,
+    wasmSnapshot,
+  },
+) {
+  if (!tracker || !REQUIRED_TARGET_DEFINITIONS.has(tracker.target)) {
+    throw new Error("target acceptance tracker is invalid");
+  }
+  const comparableId = comparableFrameId(
+    unsignedFrameId(frameId, "target-observation frame id"),
+  );
+  const native = tracker.definition.observeSide(nativeSnapshot, "native");
+  const wasm = tracker.definition.observeSide(wasmSnapshot, "wasm");
+  const matched = native.matched && wasm.matched;
+  const observation = {
+    frame_id: comparableId,
+    time_ms: timeMs,
+    matched,
+    native,
+    wasm,
+  };
+
+  tracker.observedFrameCount += 1;
+  tracker.lastObservation = observation;
+  if (!matched) {
+    tracker.lastMismatch = observation;
+    tracker.currentConsecutiveFrames = 0;
+    tracker.currentStartFrame = null;
+    return observation;
+  }
+
+  if (tracker.currentConsecutiveFrames === 0) {
+    tracker.currentStartFrame = comparableId;
+  }
+  tracker.currentConsecutiveFrames += 1;
+  if (tracker.currentConsecutiveFrames > tracker.maximumConsecutiveFrames) {
+    tracker.maximumConsecutiveFrames = tracker.currentConsecutiveFrames;
+    tracker.bestRange = {
+      first_frame: tracker.currentStartFrame,
+      last_frame: comparableId,
+    };
+  }
+  if (
+    !tracker.reached &&
+    tracker.currentConsecutiveFrames >=
+      tracker.definition.requiredConsecutiveFrames
+  ) {
+    tracker.reached = true;
+    tracker.reachedRange = {
+      first_frame: tracker.currentStartFrame,
+      last_frame: comparableId,
+    };
+  }
+  return observation;
+}
+
+export function targetAcceptanceManifest(tracker, terminal = false) {
+  if (!tracker || !REQUIRED_TARGET_DEFINITIONS.has(tracker.target)) {
+    throw new Error("target acceptance tracker is invalid");
+  }
+  return {
+    target: tracker.target,
+    status: tracker.reached ? "passed" : terminal ? "failed" : "pending",
+    reached: tracker.reached,
+    required_consecutive_frames:
+      tracker.definition.requiredConsecutiveFrames,
+    observed_frame_count: tracker.observedFrameCount,
+    current_consecutive_frames: tracker.currentConsecutiveFrames,
+    maximum_consecutive_frames: tracker.maximumConsecutiveFrames,
+    best_range: tracker.bestRange,
+    reached_range: tracker.reachedRange,
+    requirements: tracker.definition.requirements,
+    last_observation: tracker.lastObservation,
+    last_mismatch: tracker.lastMismatch,
+  };
+}
+
+export function finalizePairedRunResult(
+  result,
+  targetTracker,
+  completedAt = new Date().toISOString(),
+) {
+  if (!result || typeof result !== "object" || Array.isArray(result)) {
+    throw new Error("paired run result must be an object");
+  }
+  result.completed_at = completedAt;
+  if (!targetTracker) {
+    result.status = "captured";
+    delete result.target_acceptance;
+    return result;
+  }
+
+  result.target_acceptance = targetAcceptanceManifest(targetTracker, true);
+  result.status = targetTracker.reached ? "passed" : "failed";
+  return result;
+}
+
+export async function completePairedRun({
+  completedAt = new Date().toISOString(),
+  outputRoot,
+  result,
+  targetTracker = null,
+}) {
+  const completed = finalizePairedRunResult(
+    result,
+    targetTracker,
+    completedAt,
+  );
+  await writeFile(
+    path.join(outputRoot, "paired-run.json"),
+    `${JSON.stringify(completed, null, 2)}\n`,
+    "utf8",
+  );
+  if (completed.status === "failed") {
+    const acceptance = completed.target_acceptance;
+    const error = new Error(
+      `required target ${acceptance.target} was not reached by both clients ` +
+        `for ${acceptance.required_consecutive_frames} consecutive frames ` +
+        `(maximum observed ${acceptance.maximum_consecutive_frames})`,
+    );
+    error.code = "OPENWYD_REQUIRED_TARGET_NOT_REACHED";
+    error.result = completed;
+    throw error;
+  }
+  return completed;
 }
 
 function comparableArtifactPath(value) {
@@ -1789,29 +2520,7 @@ function validateNativeSnapshot(contents, expectedFrameId, expectedTimeMs, fileP
   return snapshot;
 }
 
-async function main() {
-  const options = parseArguments(process.argv.slice(2));
-  const { nativeArtifacts, outputRoot, wasmArtifacts } =
-    await prepareArtifactDirectories(options.output, options.nativeArtifacts);
-  const runId = randomUUID();
-  const startedAt = new Date().toISOString();
-  await writeFile(
-    path.join(outputRoot, "paired-run-start.json"),
-    `${JSON.stringify(
-      {
-        schema: "openwyd.paired-tick-run-start",
-        schema_version: 1,
-        run_id: runId,
-        started_at: startedAt,
-        native_artifacts: nativeArtifacts,
-        wasm_artifacts: wasmArtifacts,
-      },
-      null,
-      2,
-    )}\n`,
-    "utf8",
-  );
-
+export async function initializePairedRun(options) {
   let actionSchedule = parseActionSchedule({
     schema: "openwyd.paired-input-actions",
     schema_version: 1,
@@ -1838,12 +2547,65 @@ async function main() {
     lastFrame,
   );
 
+  // Finish every input-only preflight before claiming artifact roots or
+  // writing a "running" manifest. A malformed or out-of-range action file
+  // must leave no run behind for later tooling to mistake as interrupted.
+  const { nativeArtifacts, outputRoot, wasmArtifacts } =
+    await prepareArtifactDirectories(options.output, options.nativeArtifacts);
+  const runId = randomUUID();
+  const startedAt = new Date().toISOString();
+  await writeFile(
+    path.join(outputRoot, "paired-run-start.json"),
+    `${JSON.stringify(
+      {
+        schema: "openwyd.paired-tick-run-start",
+        schema_version: 1,
+        run_id: runId,
+        started_at: startedAt,
+        status: "running",
+        required_target: options.requireTarget,
+        native_artifacts: nativeArtifacts,
+        wasm_artifacts: wasmArtifacts,
+      },
+      null,
+      2,
+    )}\n`,
+    "utf8",
+  );
+
+  return {
+    actionSchedule,
+    actionsJson,
+    nativeArtifacts,
+    outputRoot,
+    runId,
+    startedAt,
+    wasmArtifacts,
+  };
+}
+
+async function main() {
+  const options = parseArguments(process.argv.slice(2));
+  const {
+    actionSchedule,
+    actionsJson,
+    nativeArtifacts,
+    outputRoot,
+    runId,
+    startedAt,
+    wasmArtifacts,
+  } = await initializePairedRun(options);
+
   const native = await connectNativePipe(options.pipe, options.timeoutMs);
   let browser = null;
   let page = null;
   let browserErrors = null;
   let releaseBarrier = null;
   let lastInputSequence = 0n;
+  const targetTracker =
+    options.requireTarget === null
+      ? null
+      : createTargetAcceptanceTracker(options.requireTarget);
   const result = {
     schema: "openwyd.paired-tick-run",
     schema_version: 1,
@@ -1855,6 +2617,7 @@ async function main() {
     height: CAPTURE_HEIGHT,
     max_wasm_pumps: options.maxWasmPumps,
     random_seed: options.randomSeed,
+    required_target: options.requireTarget,
     run_id: runId,
     started_at: startedAt,
     pipe: options.pipe,
@@ -1989,10 +2752,17 @@ async function main() {
         lastInputSequence = queued.inputSequence;
         nativeInputSequences.push(comparableFrameId(queued.inputSequence));
       }
+      const networkIngress = await armPairedNetworkIngress({
+        frameId,
+        native,
+        page,
+        timeoutMs: options.timeoutMs,
+      });
       const { nativeReleasedAtMs, wasm } = await releasePairedFrame({
         frameId,
         maxWasmPumps: options.maxWasmPumps,
         native,
+        networkIngress,
         page,
         selector: options.selector,
         timeMs,
@@ -2021,12 +2791,20 @@ async function main() {
         options.timeoutMs,
         nativeReleasedAtMs,
       );
-      validateNativeSnapshot(
+      const nativeSnapshot = validateNativeSnapshot(
         nativeSnapshotContents,
         frameId,
         timeMs,
         nativeJson,
       );
+      if (targetTracker) {
+        observeTargetAcceptance(targetTracker, {
+          frameId,
+          nativeSnapshot,
+          timeMs,
+          wasmSnapshot: wasm.snapshot,
+        });
+      }
       result.frames.push({
         actions: {
           logical: scheduled.actionTypes,
@@ -2036,6 +2814,7 @@ async function main() {
           wasm_input_results: wasmInputResults,
         },
         frame_id: comparableFrameId(frameId),
+        network_ingress: networkIngress,
         time_ms: timeMs,
         wasm_pump_count: wasm.snapshot.ticks.wasm_pump_count,
         native_png: nativePng,
@@ -2056,12 +2835,12 @@ async function main() {
       }
     });
     browserErrors.assertClean("WASM client shutdown");
-    await writeFile(
-      path.join(outputRoot, "paired-run.json"),
-      `${JSON.stringify(result, null, 2)}\n`,
-      "utf8",
-    );
-    process.stdout.write(`${JSON.stringify(result)}\n`);
+    const completed = await completePairedRun({
+      outputRoot,
+      result,
+      targetTracker,
+    });
+    process.stdout.write(`${JSON.stringify(completed)}\n`);
   } finally {
     native.close();
     if (browser) await browser.close();

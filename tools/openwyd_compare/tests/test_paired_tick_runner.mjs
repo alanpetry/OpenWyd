@@ -14,23 +14,138 @@ import test from "node:test";
 
 import {
   applyWasmInputs,
+  armPairedNetworkIngress,
+  armWasmNetworkIngress,
+  completePairedRun,
   createBrowserErrorMonitor,
   createPairedReleaseBarrier,
+  createTargetAcceptanceTracker,
   encodeCp1252,
   executeWasmTick,
+  initializePairedRun,
+  nativeIngressArmCommand,
+  nativeIngressStatusCommand,
   nativeInputCommand,
   nativeRandomSeedCommand,
   normalizePipePath,
   parseActionSchedule,
+  parseArguments,
   parseNativeEvent,
   parseRandomSeed,
+  parseRequiredTarget,
   prepareAndBootWasmClient,
   prepareArtifactDirectories,
+  queryWasmNetworkIngress,
   releasePairedFrame,
+  observeTargetAcceptance,
+  targetAcceptanceManifest,
   unsignedFrameId,
   validateActionScheduleRange,
   waitForFreshFile,
 } from "../paired_tick_runner.mjs";
+
+function fieldTargetSnapshot(
+  side,
+  {
+    connectResult = 1,
+    criticalError = 0,
+    fixture = 0,
+    game = 0,
+    ground = 1,
+    human = 1,
+    initialized = 1,
+    lastError = 0,
+    scene = 30000,
+    socket = 1234,
+  } = {},
+) {
+  const network = {
+    connect_result: connectResult,
+    last_error: lastError,
+  };
+  if (side === "native") network.socket = socket;
+  return {
+    state: {
+      game,
+      scene,
+    },
+    network,
+    extensions: {
+      [side]: {
+        field_observation: {
+          debug_fixture_used: fixture,
+          initialized,
+          has_ground: ground,
+          has_my_human: human,
+          critical_error: criticalError,
+        },
+      },
+    },
+  };
+}
+
+function fakeWasmIngress({ frameId = 17n, generation = 7, quota = 0 } = {}) {
+  const low = Number(frameId & 0xffff_ffffn) >>> 0;
+  const high = Number((frameId >> 32n) & 0xffff_ffffn) >>> 0;
+  let active = false;
+  const descriptor = {
+    protocol_version: 1,
+    frame_id: Number(frameId),
+    quota_bytes: quota,
+    attempt_count: 1,
+    native: {
+      generation: 5,
+      available_bytes: quota,
+      capacity_bytes: 4096,
+      already_armed: false,
+    },
+    wasm: {
+      generation,
+      available_bytes: quota,
+      capacity_bytes: 4096,
+      already_armed: false,
+    },
+  };
+  return {
+    descriptor,
+    exports: {
+      _wyd_socket_compare_ingress_begin(frameLow, frameHigh) {
+        if (frameLow !== low || frameHigh !== high || active) return 0;
+        active = true;
+        return 1;
+      },
+      _wyd_socket_compare_ingress_end(frameLow, frameHigh) {
+        if (frameLow !== low || frameHigh !== high || !active) return 0;
+        active = false;
+        return 1;
+      },
+      _wyd_socket_compare_ingress_status() {
+        return 1;
+      },
+      _wyd_socket_compare_ingress_status_active() {
+        return active ? 1 : 0;
+      },
+      _wyd_socket_compare_ingress_status_frame_low() {
+        return low;
+      },
+      _wyd_socket_compare_ingress_status_frame_high() {
+        return high;
+      },
+      _wyd_socket_compare_ingress_status_arm_generation() {
+        return generation;
+      },
+      _wyd_socket_compare_ingress_status_quota() {
+        return quota;
+      },
+      _wyd_socket_compare_ingress_status_consumed() {
+        return quota;
+      },
+      _wyd_socket_compare_ingress_status_remaining() {
+        return 0;
+      },
+    },
+  };
+}
 
 function fakePresentStateExports(readLatch) {
   const matrixHeap = new Float32Array(64);
@@ -112,6 +227,27 @@ function fakePresentStateExports(readLatch) {
     },
     _wyd_d3d9_gl_error_total() {
       return 0;
+    },
+    _wyd_gdi_font_atlas_loaded() {
+      return 1;
+    },
+    _wyd_gdi_font_atlas_textout_calls() {
+      return 17;
+    },
+    _wyd_gdi_font_atlas_fallback_calls() {
+      return 0;
+    },
+    _wyd_gdi_font_atlas_last_width() {
+      return 3;
+    },
+    _wyd_gdi_font_atlas_last_alpha_hash_lo() {
+      return 0x12345678;
+    },
+    _wyd_gdi_font_atlas_last_alpha_hash_hi() {
+      return 0x9abcdef0;
+    },
+    _wyd_gdi_font_atlas_last_alpha_histogram(alpha) {
+      return alpha === 0 ? 48 : 0;
     },
     _wyd_input_mouse_x() {
       return 453;
@@ -446,6 +582,49 @@ test("artifact roots are fresh, empty, distinct, and never cleaned implicitly", 
   );
 });
 
+test("invalid action preflight leaves no running artifact manifest", async (t) => {
+  const scratch = await mkdtemp(path.join(tmpdir(), "openwyd-runner-preflight-"));
+  t.after(async () => {
+    await rm(scratch, { force: true, recursive: true });
+  });
+
+  const actionsJson = path.join(scratch, "actions.json");
+  const outputRoot = path.join(scratch, "paired");
+  const nativeArtifacts = path.join(scratch, "native");
+  await writeFile(
+    actionsJson,
+    `${JSON.stringify({
+      schema: "openwyd.paired-input-actions",
+      schema_version: 1,
+      actions: [{ frame_id: 64, type: "mouse_move", x: 1, y: 1 }],
+    })}\n`,
+    "utf8",
+  );
+
+  const options = parseArguments([
+    "--url",
+    "http://127.0.0.1:8877/harness.html",
+    "--pipe",
+    "OpenWyd.Compare.Preflight",
+    "--native-artifacts",
+    nativeArtifacts,
+    "--output",
+    outputRoot,
+    "--frame-start",
+    "1",
+    "--frame-count",
+    "60",
+    "--actions-json",
+    actionsJson,
+  ]);
+  await assert.rejects(
+    initializePairedRun(options),
+    /action frame 64 is outside run range 1\.\.60/u,
+  );
+  await assert.rejects(readdir(outputRoot), { code: "ENOENT" });
+  await assert.rejects(readdir(nativeArtifacts), { code: "ENOENT" });
+});
+
 test("artifact wait refuses a file older than this frame", async (t) => {
   const scratch = await mkdtemp(path.join(tmpdir(), "openwyd-runner-fresh-"));
   t.after(async () => {
@@ -503,6 +682,220 @@ test("parses bounded native READY and PRESENT events", () => {
   );
 });
 
+test("network-ingress commands and events preserve uint64 frames and uint32 quotas", () => {
+  const frame = (1n << 63n) + 17n;
+  assert.equal(
+    nativeIngressStatusCommand(frame),
+    `INGRESS_STATUS 1 ${frame}`,
+  );
+  assert.equal(
+    nativeIngressArmCommand(frame, 0xffff_ffff, 65535),
+    `INGRESS_ARM 1 ${frame} 4294967295 65535`,
+  );
+  assert.deepEqual(
+    parseNativeEvent(`INGRESS_STATUS 1 ${frame} 91 68 65536 0`),
+    {
+      kind: "INGRESS_STATUS",
+      version: 1,
+      frameId: frame,
+      generation: 91,
+      availableBytes: 68,
+      capacityBytes: 65536,
+      armed: false,
+    },
+  );
+  assert.deepEqual(
+    parseNativeEvent(`INGRESS_ARMED 1 ${frame} 91 68`),
+    {
+      kind: "INGRESS_ARMED",
+      version: 1,
+      frameId: frame,
+      generation: 91,
+      quotaBytes: 68,
+    },
+  );
+  assert.deepEqual(
+    parseNativeEvent(`INGRESS_STALE 1 ${frame} 92 80 65468`),
+    {
+      kind: "INGRESS_STALE",
+      version: 1,
+      frameId: frame,
+      generation: 92,
+      availableBytes: 80,
+      capacityBytes: 65468,
+    },
+  );
+  assert.throws(
+    () => parseNativeEvent(`INGRESS_STATUS 2 ${frame} 1 0 1 0`),
+    /unsupported ingress protocol/u,
+  );
+});
+
+test("paired network ingress retries a stale generation and arms the exact minimum", async () => {
+  const sent = [];
+  const nativeStatuses = [
+    {
+      kind: "INGRESS_STATUS",
+      version: 1,
+      frameId: 77n,
+      generation: 10,
+      availableBytes: 80,
+      capacityBytes: 100,
+      armed: false,
+    },
+    {
+      kind: "INGRESS_STATUS",
+      version: 1,
+      frameId: 77n,
+      generation: 11,
+      availableBytes: 68,
+      capacityBytes: 100,
+      armed: false,
+    },
+  ];
+  const nativeArms = [
+    {
+      kind: "INGRESS_STALE",
+      version: 1,
+      frameId: 77n,
+      generation: 11,
+      availableBytes: 68,
+      capacityBytes: 100,
+    },
+    {
+      kind: "INGRESS_ARMED",
+      version: 1,
+      frameId: 77n,
+      generation: 11,
+      quotaBytes: 52,
+    },
+  ];
+  const native = {
+    send(command) {
+      sent.push(command);
+    },
+    async expect(kind) {
+      assert.equal(kind, "INGRESS_STATUS");
+      return nativeStatuses.shift();
+    },
+    async next() {
+      return nativeArms.shift();
+    },
+  };
+  const wasmStatuses = [
+    {
+      version: 1,
+      frameId: "77",
+      generation: 20,
+      availableBytes: 52,
+      capacityBytes: 90,
+      armed: false,
+    },
+    {
+      version: 1,
+      frameId: "77",
+      generation: 20,
+      availableBytes: 52,
+      capacityBytes: 90,
+      armed: true,
+    },
+  ];
+  const wasmArmArguments = [];
+  const page = {
+    async evaluate(fn, args) {
+      if (fn === queryWasmNetworkIngress) return wasmStatuses.shift();
+      assert.equal(fn, armWasmNetworkIngress);
+      wasmArmArguments.push(args);
+      return 1;
+    },
+  };
+
+  const result = await armPairedNetworkIngress({
+    frameId: 77n,
+    native,
+    page,
+    timeoutMs: 1000,
+  });
+  assert.equal(result.quota_bytes, 52);
+  assert.equal(result.attempt_count, 2);
+  assert.equal(result.native.generation, 11);
+  assert.equal(result.wasm.generation, 20);
+  assert.deepEqual(sent, [
+    "INGRESS_STATUS 1 77",
+    "INGRESS_ARM 1 77 10 52",
+    "INGRESS_STATUS 1 77",
+    "INGRESS_ARM 1 77 11 52",
+  ]);
+  assert.deepEqual(wasmArmArguments, [
+    { frameId: "77", generation: 20, quotaBytes: 52 },
+    { frameId: "77", generation: 20, quotaBytes: 52 },
+  ]);
+});
+
+test("WASM ingress helpers use split uint64 frame parts without touching payloads", () => {
+  const priorModule = globalThis.Module;
+  const calls = [];
+  globalThis.Module = {
+    _wyd_socket_compare_ingress_protocol_version() {
+      return 1;
+    },
+    _wyd_socket_compare_ingress_status(low, high) {
+      calls.push(["status", low >>> 0, high >>> 0]);
+      return 1;
+    },
+    _wyd_socket_compare_ingress_status_generation() {
+      return 27;
+    },
+    _wyd_socket_compare_ingress_status_available() {
+      return 91;
+    },
+    _wyd_socket_compare_ingress_status_capacity() {
+      return 65536;
+    },
+    _wyd_socket_compare_ingress_status_armed() {
+      return 0;
+    },
+    _wyd_socket_compare_ingress_arm(low, high, generation, quota) {
+      calls.push([
+        "arm",
+        low >>> 0,
+        high >>> 0,
+        generation >>> 0,
+        quota >>> 0,
+      ]);
+      return 1;
+    },
+  };
+  try {
+    const frame = (3n << 32n) | 0x89ab_cdefn;
+    assert.deepEqual(
+      queryWasmNetworkIngress({ frameId: frame.toString(10) }),
+      {
+        version: 1,
+        frameId: frame.toString(10),
+        generation: 27,
+        availableBytes: 91,
+        capacityBytes: 65536,
+        armed: false,
+      },
+    );
+    assert.equal(
+      armWasmNetworkIngress({
+        frameId: frame.toString(10),
+        generation: 27,
+        quotaBytes: 68,
+      }),
+      1,
+    );
+    assert.deepEqual(calls, [
+      ["status", 0x89ab_cdef, 3],
+      ["arm", 0x89ab_cdef, 3, 27, 68],
+    ]);
+  } finally {
+    globalThis.Module = priorModule;
+  }
+});
+
 test("random seed CLI and native command preserve the full uint32 range", () => {
   assert.equal(parseRandomSeed("0"), 0);
   assert.equal(parseRandomSeed("4294967295"), 0xffff_ffff);
@@ -539,6 +932,277 @@ test("frame IDs accept only strict decimal uint64 values", () => {
     () => unsignedFrameId("18446744073709551616"),
     /range/u,
   );
+});
+
+test("required target CLI is explicit and rejects unknown targets", () => {
+  const requiredArguments = [
+    "--url",
+    "http://127.0.0.1:8877/startup_harness.html",
+    "--pipe",
+    "OpenWyd.Compare.TargetTest",
+    "--output",
+    "paired-target-output",
+    "--native-artifacts",
+    "native-target-output",
+  ];
+  assert.equal(parseArguments(requiredArguments).requireTarget, null);
+  assert.equal(
+    parseArguments([
+      ...requiredArguments,
+      "--require-target",
+      "FIELD",
+    ]).requireTarget,
+    "field",
+  );
+  assert.equal(parseRequiredTarget(" field "), "field");
+  assert.throws(
+    () =>
+      parseArguments([
+        ...requiredArguments,
+        "--require-target",
+        "select-character",
+      ]),
+    /unsupported required target.*supported targets: field/u,
+  );
+});
+
+test("field target requires both clients for three consecutive frames", () => {
+  const tracker = createTargetAcceptanceTracker("field");
+  for (let frameId = 10; frameId <= 11; frameId += 1) {
+    observeTargetAcceptance(tracker, {
+      frameId,
+      timeMs: frameId * 16,
+      nativeSnapshot: fieldTargetSnapshot("native"),
+      wasmSnapshot: fieldTargetSnapshot("wasm"),
+    });
+  }
+  assert.deepEqual(
+    {
+      reached: tracker.reached,
+      maximum: tracker.maximumConsecutiveFrames,
+      status: targetAcceptanceManifest(tracker).status,
+    },
+    {
+      reached: false,
+      maximum: 2,
+      status: "pending",
+    },
+  );
+
+  observeTargetAcceptance(tracker, {
+    frameId: 12,
+    timeMs: 192,
+    nativeSnapshot: fieldTargetSnapshot("native"),
+    wasmSnapshot: fieldTargetSnapshot("wasm"),
+  });
+  const acceptance = targetAcceptanceManifest(tracker, true);
+  assert.equal(acceptance.status, "passed");
+  assert.equal(acceptance.reached, true);
+  assert.equal(acceptance.required_consecutive_frames, 3);
+  assert.deepEqual(acceptance.reached_range, {
+    first_frame: 10,
+    last_frame: 12,
+  });
+  assert.equal(acceptance.last_observation.matched, true);
+  assert.equal(acceptance.last_observation.native.network.connected, true);
+  assert.equal(acceptance.last_observation.wasm.network.connected, true);
+});
+
+test("field target enforces every state, fixture, scene, and network predicate", () => {
+  for (const [name, side, overrides, expectedUnmet] of [
+    ["game", "native", { game: 7 }, "state.game=0"],
+    ["scene", "wasm", { scene: 30004 }, "state.scene=30000"],
+    [
+      "fixture",
+      "native",
+      { fixture: 1 },
+      "field_observation.debug_fixture_used=0",
+    ],
+    [
+      "initialized",
+      "wasm",
+      { initialized: 0 },
+      "field_observation.initialized=1",
+    ],
+    [
+      "ground",
+      "native",
+      { ground: 0 },
+      "field_observation.has_ground=1",
+    ],
+    [
+      "human",
+      "wasm",
+      { human: 0 },
+      "field_observation.has_my_human=1",
+    ],
+    [
+      "critical error",
+      "native",
+      { criticalError: 1 },
+      "field_observation.critical_error=0",
+    ],
+    [
+      "connect result",
+      "wasm",
+      { connectResult: 2 },
+      "network.connect_result=1",
+    ],
+    [
+      "socket error",
+      "wasm",
+      { lastError: 1005 },
+      "network.last_error=0",
+    ],
+    ["native socket", "native", { socket: 0 }, "network.socket!=0"],
+  ]) {
+    const tracker = createTargetAcceptanceTracker("field");
+    const observation = observeTargetAcceptance(tracker, {
+      frameId: 1,
+      timeMs: 16,
+      nativeSnapshot: fieldTargetSnapshot(
+        "native",
+        side === "native" ? overrides : {},
+      ),
+      wasmSnapshot: fieldTargetSnapshot(
+        "wasm",
+        side === "wasm" ? overrides : {},
+      ),
+    });
+    assert.equal(observation.matched, false, name);
+    assert.equal(observation[side].matched, false, name);
+    assert.ok(observation[side].unmet.includes(expectedUnmet), name);
+  }
+});
+
+test("a reached field target persists a passed manifest", async (t) => {
+  const outputRoot = await mkdtemp(
+    path.join(tmpdir(), "openwyd-target-passed-"),
+  );
+  t.after(() => rm(outputRoot, { recursive: true, force: true }));
+  const tracker = createTargetAcceptanceTracker("field");
+  for (let frameId = 1; frameId <= 3; frameId += 1) {
+    observeTargetAcceptance(tracker, {
+      frameId,
+      timeMs: frameId * 16,
+      nativeSnapshot: fieldTargetSnapshot("native"),
+      wasmSnapshot: fieldTargetSnapshot("wasm"),
+    });
+  }
+  const result = await completePairedRun({
+    completedAt: "2026-07-29T11:59:00.000Z",
+    outputRoot,
+    result: {
+      schema: "openwyd.paired-tick-run",
+      schema_version: 1,
+      required_target: "field",
+      frames: [],
+    },
+    targetTracker: tracker,
+  });
+  assert.equal(result.status, "passed");
+  assert.equal(result.target_acceptance.status, "passed");
+  assert.deepEqual(result.target_acceptance.reached_range, {
+    first_frame: 1,
+    last_frame: 3,
+  });
+  const manifest = JSON.parse(
+    await readFile(path.join(outputRoot, "paired-run.json"), "utf8"),
+  );
+  assert.equal(manifest.status, "passed");
+});
+
+test("field target resets on either client and persists failed evidence before rejecting", async (t) => {
+  const outputRoot = await mkdtemp(
+    path.join(tmpdir(), "openwyd-target-failure-"),
+  );
+  t.after(() => rm(outputRoot, { recursive: true, force: true }));
+  const tracker = createTargetAcceptanceTracker("field");
+  observeTargetAcceptance(tracker, {
+    frameId: 1,
+    timeMs: 16,
+    nativeSnapshot: fieldTargetSnapshot("native"),
+    wasmSnapshot: fieldTargetSnapshot("wasm"),
+  });
+  observeTargetAcceptance(tracker, {
+    frameId: 2,
+    timeMs: 32,
+    nativeSnapshot: fieldTargetSnapshot("native", { socket: 0 }),
+    wasmSnapshot: fieldTargetSnapshot("wasm", { ground: 0 }),
+  });
+  for (let frameId = 3; frameId <= 4; frameId += 1) {
+    observeTargetAcceptance(tracker, {
+      frameId,
+      timeMs: frameId * 16,
+      nativeSnapshot: fieldTargetSnapshot("native"),
+      wasmSnapshot: fieldTargetSnapshot("wasm"),
+    });
+  }
+
+  await assert.rejects(
+    completePairedRun({
+      completedAt: "2026-07-29T12:00:00.000Z",
+      outputRoot,
+      result: {
+        schema: "openwyd.paired-tick-run",
+        schema_version: 1,
+        required_target: "field",
+        frames: [],
+      },
+      targetTracker: tracker,
+    }),
+    (error) => {
+      assert.equal(error.code, "OPENWYD_REQUIRED_TARGET_NOT_REACHED");
+      assert.match(error.message, /maximum observed 2/u);
+      return true;
+    },
+  );
+
+  const manifest = JSON.parse(
+    await readFile(path.join(outputRoot, "paired-run.json"), "utf8"),
+  );
+  assert.equal(manifest.status, "failed");
+  assert.equal(manifest.completed_at, "2026-07-29T12:00:00.000Z");
+  assert.equal(manifest.target_acceptance.reached, false);
+  assert.equal(manifest.target_acceptance.maximum_consecutive_frames, 2);
+  assert.deepEqual(manifest.target_acceptance.best_range, {
+    first_frame: 3,
+    last_frame: 4,
+  });
+  assert.equal(manifest.target_acceptance.last_observation.matched, true);
+  assert.equal(manifest.target_acceptance.last_mismatch.frame_id, 2);
+  assert.deepEqual(
+    manifest.target_acceptance.last_mismatch.native.unmet,
+    ["network.socket!=0"],
+  );
+  assert.deepEqual(
+    manifest.target_acceptance.last_mismatch.wasm.unmet,
+    ["field_observation.has_ground=1"],
+  );
+});
+
+test("a run without a required target is captured rather than passed", async (t) => {
+  const outputRoot = await mkdtemp(
+    path.join(tmpdir(), "openwyd-target-captured-"),
+  );
+  t.after(() => rm(outputRoot, { recursive: true, force: true }));
+  const result = await completePairedRun({
+    completedAt: "2026-07-29T12:01:00.000Z",
+    outputRoot,
+    result: {
+      schema: "openwyd.paired-tick-run",
+      schema_version: 1,
+      required_target: null,
+      frames: [],
+    },
+  });
+  assert.equal(result.status, "captured");
+  assert.equal(Object.hasOwn(result, "target_acceptance"), false);
+  const manifest = JSON.parse(
+    await readFile(path.join(outputRoot, "paired-run.json"), "utf8"),
+  );
+  assert.equal(manifest.status, "captured");
+  assert.notEqual(manifest.status, "passed");
 });
 
 test("WASM deterministic RNG is armed and verified before client boot", () => {
@@ -905,8 +1569,10 @@ test("paired release prepares WASM before STEP and ticks after the same release"
     sceneValid: 1,
     scene: 30001,
   };
+  const ingress = fakeWasmIngress({ frameId: 17n });
   globalThis.Module = {
     ...fakePresentStateExports(() => presentState),
+    ...ingress.exports,
     _wyd_debug_set_fake_time(value) {
       fakeTime = value;
       events.push(`wasm:clock:${value}`);
@@ -980,6 +1646,7 @@ test("paired release prepares WASM before STEP and ticks after the same release"
       assert.equal(args.maxPumps, 9);
       assert.equal(args.selector, "#canvas");
       assert.equal(args.timeMs, 272);
+      assert.deepEqual(args.networkIngress, ingress.descriptor);
       assert.deepEqual(args.wasmInputs, wasmInputs);
       assert.equal(args.release.frameId, "17");
       assert.equal(args.release.timeMs, 272);
@@ -1000,6 +1667,7 @@ test("paired release prepares WASM before STEP and ticks after the same release"
       frameId: 17n,
       maxWasmPumps: 9,
       native,
+      networkIngress: ingress.descriptor,
       page,
       releaseBarrier,
       selector: "#canvas",
@@ -1130,6 +1798,7 @@ test("WASM preparation failure cancels release without STEP or native wait", asy
     },
   };
   const releaseBarrier = createPairedReleaseBarrier({ native });
+  const ingress = fakeWasmIngress({ frameId: 5n });
   await page.exposeBinding(
     releaseBarrier.bindingName,
     releaseBarrier.callback,
@@ -1141,6 +1810,7 @@ test("WASM preparation failure cancels release without STEP or native wait", asy
         frameId: 5n,
         maxWasmPumps: 2,
         native,
+        networkIngress: ingress.descriptor,
         page,
         releaseBarrier,
         selector: "#canvas",
@@ -1299,6 +1969,7 @@ test("WASM pumps RunTick until exactly one Present and emits common snapshot", a
   let fakeTime = null;
   let presents = 9;
   let pumps = 0;
+  let fontTextoutCalls = 17;
   const presentState = {
     sequence: 21,
     gameValid: 1,
@@ -1317,9 +1988,13 @@ test("WASM pumps RunTick until exactly one Present and emits common snapshot", a
     _wyd_d3d9_present_calls() {
       return presents;
     },
+    _wyd_gdi_font_atlas_textout_calls() {
+      return fontTextoutCalls;
+    },
     _wyd_tick_client() {
       pumps += 1;
       if (pumps === 3) {
+        fontTextoutCalls += 1;
         presentState.sequence += 1;
         presents += 1;
       }
@@ -1360,6 +2035,25 @@ test("WASM pumps RunTick until exactly one Present and emits common snapshot", a
     assert.equal(result.snapshot.ticks.wasm_pump_limit, 8);
     assert.equal(result.snapshot.extensions.wasm.run_tick_pumps, 3);
     assert.equal(result.snapshot.extensions.wasm.direct_state_navigation, false);
+    assert.deepEqual(
+      result.snapshot.extensions.wasm.gdi_font_atlas,
+      {
+        loaded: 1,
+        textout_calls: 18,
+        textout_calls_before: 17,
+        textout_calls_after: 18,
+        textout_calls_delta: 1,
+        fallback_calls: 0,
+        last_valid: true,
+        last_width: 3,
+        last_alpha_hash_lo: 0x12345678,
+        last_alpha_hash_hi: 0x9abcdef0,
+        last_alpha_histogram: [
+          48, 0, 0, 0, 0, 0, 0, 0,
+          0, 0, 0, 0, 0, 0, 0, 0,
+        ],
+      },
+    );
     assert.deepEqual(result.snapshot.matrices.world, [
       1, 0, 0, 0,
       0, 1, 0, 0,
@@ -1697,6 +2391,162 @@ test("WASM frame rejects non-integer and nonzero gl_error_total", async (t) => {
         globalThis.document = priorDocument;
       }
     });
+  }
+});
+
+test("WASM frame rejects an unavailable or approximate GDI font atlas", async (t) => {
+  for (const [name, overrides, pattern] of [
+    [
+      "missing export",
+      { _wyd_gdi_font_atlas_loaded: undefined },
+      /GDI font-atlas export .* is unavailable/u,
+    ],
+    [
+      "atlas not loaded",
+      { _wyd_gdi_font_atlas_loaded: () => 0 },
+      /mandatory GDI font atlas is not loaded/u,
+    ],
+    [
+      "approximate fallback",
+      { _wyd_gdi_font_atlas_fallback_calls: () => 1 },
+      /used 1 approximate font fallbacks/u,
+    ],
+    [
+      "invalid histogram extent",
+      {
+        _wyd_gdi_font_atlas_last_alpha_histogram: (alpha) =>
+          (alpha === 0 ? 47 : 0),
+      },
+      /alpha histogram does not match/u,
+    ],
+  ]) {
+    await t.test(name, async () => {
+      const priorModule = globalThis.Module;
+      const priorDocument = globalThis.document;
+      let presents = 0;
+      let fontTextoutCalls = 17;
+      const presentState = {
+        sequence: 0,
+        gameValid: 1,
+        game: 7,
+        sceneValid: 1,
+        scene: 30004,
+      };
+      globalThis.Module = {
+        ...fakePresentStateExports(() => presentState),
+        ...fakeClockExports(),
+        _wyd_d3d9_present_calls() {
+          return presents;
+        },
+        _wyd_gdi_font_atlas_textout_calls() {
+          return fontTextoutCalls;
+        },
+        _wyd_tick_client() {
+          fontTextoutCalls += 1;
+          presentState.sequence += 1;
+          presents += 1;
+          return 1;
+        },
+        ...overrides,
+      };
+      globalThis.document = {
+        querySelector() {
+          return {
+            width: 800,
+            height: 600,
+            toDataURL() {
+              throw new Error(
+                "PNG capture must not run after a font-atlas failure",
+              );
+            },
+          };
+        },
+      };
+      try {
+        await assert.rejects(
+          executeWasmTick({
+            frameId: 1,
+            maxPumps: 2,
+            selector: "#canvas",
+            timeMs: 0,
+          }),
+          pattern,
+        );
+      } finally {
+        globalThis.Module = priorModule;
+        globalThis.document = priorDocument;
+      }
+    });
+  }
+});
+
+test("WASM frame does not attribute stale GDI atlas data to the current tick", async () => {
+  const priorModule = globalThis.Module;
+  const priorDocument = globalThis.document;
+  let presents = 0;
+  const presentState = {
+    sequence: 0,
+    gameValid: 1,
+    game: 7,
+    sceneValid: 1,
+    scene: 30004,
+  };
+  const staleRead = () => {
+    throw new Error("stale last-call atlas telemetry must not be read");
+  };
+  globalThis.Module = {
+    ...fakePresentStateExports(() => presentState),
+    ...fakeClockExports(),
+    _wyd_d3d9_present_calls() {
+      return presents;
+    },
+    _wyd_gdi_font_atlas_last_width: staleRead,
+    _wyd_gdi_font_atlas_last_alpha_hash_lo: staleRead,
+    _wyd_gdi_font_atlas_last_alpha_hash_hi: staleRead,
+    _wyd_gdi_font_atlas_last_alpha_histogram: staleRead,
+    _wyd_tick_client() {
+      presentState.sequence += 1;
+      presents += 1;
+      return 1;
+    },
+  };
+  globalThis.document = {
+    querySelector() {
+      return {
+        width: 800,
+        height: 600,
+        toDataURL() {
+          return "data:image/png;base64,AA==";
+        },
+      };
+    },
+  };
+  try {
+    const result = await executeWasmTick({
+      frameId: 1,
+      maxPumps: 2,
+      selector: "#canvas",
+      timeMs: 0,
+    });
+    assert.deepEqual(
+      result.snapshot.extensions.wasm.gdi_font_atlas,
+      {
+        loaded: 1,
+        textout_calls: 17,
+        textout_calls_before: 17,
+        textout_calls_after: 17,
+        textout_calls_delta: 0,
+        fallback_calls: 0,
+        last_valid: false,
+        last_width: null,
+        last_alpha_hash_lo: null,
+        last_alpha_hash_hi: null,
+        last_alpha_histogram: null,
+      },
+    );
+  } finally {
+    globalThis.Module = priorModule;
+    globalThis.document = priorDocument;
   }
 });
 

@@ -102,8 +102,18 @@ struct DibSection {
 struct FontInfo {
   std::string face_name;
   int height = 14;
+  int width = 0;
+  int escapement = 0;
+  int orientation = 0;
   int weight = 400;
   bool italic = false;
+  bool underline = false;
+  bool strikeout = false;
+  DWORD charset = 1;
+  DWORD out_precision = 0;
+  DWORD clip_precision = 0;
+  DWORD quality = 0;
+  DWORD pitch_and_family = 0;
 };
 
 struct HdcState {
@@ -112,6 +122,12 @@ struct HdcState {
   COLORREF text_color = 0x00FFFFFF;
   COLORREF bk_color = 0;
   int bk_mode = 2;
+};
+
+struct ImeContextState {
+  DWORD conversion = 0;
+  DWORD sentence = 0;
+  BOOL open = FALSE;
 };
 
 std::unordered_map<void*, DibSection> g_dib_sections;
@@ -141,6 +157,354 @@ FontInfo* FontInfoFor(HFONT font) {
 
 // Forward declare PutDibPixel (defined later in this file)
 void PutDibPixel(DibSection* dib, int x, int y, uint32_t color);
+
+// ---- GDI-generated A4 reference atlas ----
+// The normal Windows source build rasterizes this exact font with GDI.  The
+// WASM link generates and self-tests this atlas on Windows, then preloads it.
+
+#pragma pack(push, 1)
+struct GdiFontAtlasHeader {
+  char magic[8];
+  uint32_t version;
+  uint32_t header_size;
+  int32_t font_height;
+  int32_t font_width;
+  int32_t font_escapement;
+  int32_t font_orientation;
+  int32_t font_weight;
+  uint32_t font_italic;
+  uint32_t font_underline;
+  uint32_t font_strikeout;
+  uint32_t font_charset;
+  uint32_t font_out_precision;
+  uint32_t font_clip_precision;
+  uint32_t font_quality;
+  uint32_t font_pitch_and_family;
+  uint32_t atlas_width;
+  uint32_t atlas_height;
+  uint32_t packed_row_bytes;
+  uint32_t cell_width;
+  uint32_t cell_height;
+  uint32_t columns;
+  uint32_t rows;
+  uint32_t glyph_origin_x;
+  uint32_t glyph_origin_y;
+  uint32_t glyph_count;
+  uint32_t metric_size;
+  uint32_t metrics_offset;
+  uint32_t pixels_offset;
+  uint32_t pixels_size;
+  int32_t text_height;
+  int32_t text_ascent;
+  int32_t text_descent;
+  int32_t text_internal_leading;
+  int32_t text_external_leading;
+  int32_t text_average_width;
+  int32_t text_maximum_width;
+  uint32_t windows_ansi_code_page;
+  uint64_t pixels_fnv1a64;
+  uint8_t font_data_sha256[32];
+};
+
+struct GdiFontGlyphMetric {
+  int16_t advance;
+  int16_t abc_a;
+  int16_t abc_b;
+  int16_t abc_c;
+  int16_t extent_width;
+  int16_t extent_height;
+  uint32_t alpha_pixels;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(GdiFontAtlasHeader) == 196,
+              "GDI atlas header layout changed");
+static_assert(sizeof(GdiFontGlyphMetric) == 16,
+              "GDI atlas glyph metric layout changed");
+
+bool g_gdi_font_atlas_attempted = false;
+bool g_gdi_font_atlas_loaded = false;
+GdiFontAtlasHeader g_gdi_font_atlas_header{};
+std::array<GdiFontGlyphMetric, 256> g_gdi_font_atlas_metrics{};
+std::vector<uint8_t> g_gdi_font_atlas_pixels;
+uint32_t g_gdi_font_atlas_textout_calls = 0;
+uint32_t g_gdi_font_atlas_fallback_calls = 0;
+uint32_t g_gdi_font_atlas_last_width = 0;
+uint64_t g_gdi_font_atlas_last_alpha_hash = 0;
+std::array<uint32_t, 16> g_gdi_font_atlas_last_alpha_histogram{};
+
+uint64_t GdiAtlasFnv1a64(const uint8_t* data, size_t size) {
+  uint64_t value = 14695981039346656037ull;
+  for (size_t index = 0; index < size; ++index) {
+    value ^= data[index];
+    value *= 1099511628211ull;
+  }
+  return value;
+}
+
+bool GdiAtlasFaceEquals(const std::string& left, const char* right) {
+  if (!right || left.size() != std::strlen(right)) return false;
+  for (size_t index = 0; index < left.size(); ++index) {
+    const unsigned char lhs = static_cast<unsigned char>(left[index]);
+    const unsigned char rhs = static_cast<unsigned char>(right[index]);
+    if (std::tolower(lhs) != std::tolower(rhs)) return false;
+  }
+  return true;
+}
+
+bool FontMatchesGdiAtlas(const FontInfo* font) {
+  return font &&
+      GdiAtlasFaceEquals(font->face_name, "Tahoma") &&
+      font->height == 12 &&
+      font->width == 0 &&
+      font->escapement == 0 &&
+      font->orientation == 0 &&
+      font->weight == 500 &&
+      !font->italic &&
+      !font->underline &&
+      !font->strikeout &&
+      font->charset == 1 &&
+      font->out_precision == 4 &&
+      font->clip_precision == 0 &&
+      font->quality == 4 &&
+      font->pitch_and_family == 2;
+}
+
+void EnsureGdiFontAtlas() {
+  if (g_gdi_font_atlas_attempted) return;
+  g_gdi_font_atlas_attempted = true;
+
+  FILE* file = std::fopen("/OpenWydGdiFontAtlas.bin", "rb");
+  if (!file) return;
+  std::fseek(file, 0, SEEK_END);
+  const long file_size = std::ftell(file);
+  std::fseek(file, 0, SEEK_SET);
+  if (file_size <= 0) {
+    std::fclose(file);
+    return;
+  }
+  std::vector<uint8_t> data(static_cast<size_t>(file_size));
+  const size_t received =
+      std::fread(data.data(), 1, data.size(), file);
+  std::fclose(file);
+  if (received != data.size() || data.size() < sizeof(GdiFontAtlasHeader))
+    return;
+
+  GdiFontAtlasHeader header{};
+  std::memcpy(&header, data.data(), sizeof(header));
+  static constexpr char kMagic[8] =
+      {'O', 'W', 'G', 'D', 'A', '4', '\r', '\n'};
+  if (std::memcmp(header.magic, kMagic, sizeof(kMagic)) != 0 ||
+      header.version != 1 ||
+      header.header_size != sizeof(GdiFontAtlasHeader) ||
+      header.font_height != 12 ||
+      header.font_width != 0 ||
+      header.font_escapement != 0 ||
+      header.font_orientation != 0 ||
+      header.font_weight != 500 ||
+      header.font_italic != 0 ||
+      header.font_underline != 0 ||
+      header.font_strikeout != 0 ||
+      header.font_charset != 1 ||
+      header.font_out_precision != 4 ||
+      header.font_clip_precision != 0 ||
+      header.font_quality != 4 ||
+      header.font_pitch_and_family != 2 ||
+      header.windows_ansi_code_page != 1252 ||
+      header.glyph_count != 256 ||
+      header.metric_size != sizeof(GdiFontGlyphMetric) ||
+      header.columns != 16 ||
+      header.rows != 16 ||
+      header.cell_width != 32 ||
+      header.cell_height != 16 ||
+      header.atlas_width != 512 ||
+      header.atlas_height != 256 ||
+      header.packed_row_bytes != 256 ||
+      header.glyph_origin_x != 8 ||
+      header.glyph_origin_y != 0 ||
+      header.text_height <= 0 ||
+      header.text_height >
+          static_cast<int32_t>(header.cell_height) ||
+      header.text_ascent < 0 ||
+      header.text_ascent > header.text_height ||
+      header.text_descent < 0 ||
+      header.text_descent > header.text_height ||
+      header.text_internal_leading < 0 ||
+      header.text_internal_leading > header.text_height ||
+      header.text_external_leading < 0 ||
+      header.text_external_leading >
+          static_cast<int32_t>(header.cell_height) ||
+      header.text_average_width < 0 ||
+      header.text_average_width >
+          static_cast<int32_t>(header.cell_width) ||
+      header.text_maximum_width < 0 ||
+      header.text_maximum_width >
+          static_cast<int32_t>(header.cell_width))
+    return;
+
+  const uint64_t metrics_end =
+      static_cast<uint64_t>(header.metrics_offset) +
+      static_cast<uint64_t>(header.glyph_count) * header.metric_size;
+  const uint64_t pixels_end =
+      static_cast<uint64_t>(header.pixels_offset) + header.pixels_size;
+  if (header.metrics_offset != sizeof(GdiFontAtlasHeader) ||
+      metrics_end > data.size() ||
+      header.pixels_offset != metrics_end ||
+      pixels_end != data.size() ||
+      header.pixels_size !=
+          header.packed_row_bytes * header.atlas_height)
+    return;
+
+  std::array<GdiFontGlyphMetric, 256> metrics{};
+  std::memcpy(metrics.data(),
+              data.data() + header.metrics_offset,
+              sizeof(metrics));
+  const uint32_t cell_pixels = header.cell_width * header.cell_height;
+  for (const GdiFontGlyphMetric& metric : metrics) {
+    if (metric.advance < 0 ||
+        metric.advance > static_cast<int16_t>(header.cell_width) ||
+        metric.extent_width < 0 ||
+        metric.extent_width >
+            static_cast<int16_t>(header.cell_width) ||
+        metric.extent_height < 0 ||
+        metric.extent_height >
+            static_cast<int16_t>(header.cell_height) ||
+        metric.alpha_pixels > cell_pixels)
+      return;
+  }
+
+  const uint8_t* pixels = data.data() + header.pixels_offset;
+  if (GdiAtlasFnv1a64(pixels, header.pixels_size) !=
+      header.pixels_fnv1a64)
+    return;
+
+  g_gdi_font_atlas_metrics = metrics;
+  g_gdi_font_atlas_pixels.assign(pixels, pixels + header.pixels_size);
+  g_gdi_font_atlas_header = header;
+  g_gdi_font_atlas_loaded = true;
+}
+
+uint8_t GdiAtlasAlpha(unsigned char byte, int x, int y) {
+  const int atlas_x =
+      static_cast<int>(byte % g_gdi_font_atlas_header.columns) *
+          static_cast<int>(g_gdi_font_atlas_header.cell_width) +
+      x;
+  const int atlas_y =
+      static_cast<int>(byte / g_gdi_font_atlas_header.columns) *
+          static_cast<int>(g_gdi_font_atlas_header.cell_height) +
+      y;
+  const uint8_t packed =
+      g_gdi_font_atlas_pixels[
+          static_cast<size_t>(atlas_y) *
+              g_gdi_font_atlas_header.packed_row_bytes +
+          static_cast<size_t>(atlas_x / 2)];
+  return (atlas_x & 1) == 0
+      ? static_cast<uint8_t>(packed >> 4)
+      : static_cast<uint8_t>(packed & 0x0f);
+}
+
+int GdiAtlasTextWidth(const char* text, int len) {
+  int width = 0;
+  for (int index = 0; index < len; ++index) {
+    const unsigned char byte = static_cast<unsigned char>(text[index]);
+    width += g_gdi_font_atlas_metrics[byte].advance;
+  }
+  return width;
+}
+
+bool TryRenderGdiAtlas(DibSection* dib, int x, int y,
+                       const char* text, int len, const FontInfo* font,
+                       uint32_t text_color, int background_mode,
+                       int* rendered_width) {
+  if (!FontMatchesGdiAtlas(font)) return false;
+  EnsureGdiFontAtlas();
+  *rendered_width = 0;
+  if (!g_gdi_font_atlas_loaded) return true;
+
+  ++g_gdi_font_atlas_textout_calls;
+  const int width = GdiAtlasTextWidth(text, len);
+  *rendered_width = width;
+  g_gdi_font_atlas_last_width =
+      static_cast<uint32_t>(std::max(0, width));
+  const int sample_height =
+      static_cast<int>(g_gdi_font_atlas_header.cell_height);
+  std::vector<uint8_t> composed(
+      static_cast<size_t>(std::max(0, width)) * sample_height, 0);
+
+  int pen_x = 0;
+  for (int index = 0; index < len; ++index) {
+    const unsigned char byte = static_cast<unsigned char>(text[index]);
+    for (int glyph_y = 0; glyph_y < sample_height; ++glyph_y) {
+      for (int glyph_x = 0;
+           glyph_x < static_cast<int>(g_gdi_font_atlas_header.cell_width);
+           ++glyph_x) {
+        const uint8_t alpha = GdiAtlasAlpha(byte, glyph_x, glyph_y);
+        const int destination_x =
+            pen_x + glyph_x -
+            static_cast<int>(g_gdi_font_atlas_header.glyph_origin_x);
+        if (alpha != 0 && destination_x >= 0 && destination_x < width) {
+          uint8_t& destination =
+              composed[static_cast<size_t>(glyph_y * width + destination_x)];
+          destination = std::max(destination, alpha);
+        }
+      }
+    }
+    pen_x += g_gdi_font_atlas_metrics[byte].advance;
+  }
+
+  g_gdi_font_atlas_last_alpha_histogram.fill(0);
+  for (uint8_t alpha : composed)
+    ++g_gdi_font_atlas_last_alpha_histogram[alpha & 0x0f];
+  g_gdi_font_atlas_last_alpha_hash =
+      GdiAtlasFnv1a64(composed.data(), composed.size());
+
+  // OPAQUE is 2 and TRANSPARENT is 1 in Win32 GDI.
+  if (background_mode != 1) {
+    for (int row = 0; row < g_gdi_font_atlas_header.text_height; ++row) {
+      for (int column = 0; column < width; ++column)
+        PutDibPixel(dib, x + column, y + row, 0);
+    }
+  }
+
+  for (int row = 0; row < sample_height; ++row) {
+    for (int column = 0; column < width; ++column) {
+      const uint8_t source =
+          composed[static_cast<size_t>(row * width + column)];
+      if (source == 0) continue;
+      uint8_t output = source;
+      if (background_mode == 1 &&
+          x + column >= 0 && x + column < dib->width &&
+          y + row >= 0 && y + row < dib->height) {
+        const uint32_t existing =
+            dib->pixels[(y + row) * dib->width + (x + column)];
+        const uint8_t destination =
+            static_cast<uint8_t>((existing >> 28) & 0x0f);
+        output = static_cast<uint8_t>(
+            std::min(15, static_cast<int>(source) +
+                (static_cast<int>(destination) * (15 - source) + 7) / 15));
+      }
+      PutDibPixel(
+          dib,
+          x + column,
+          y + row,
+          (static_cast<uint32_t>(output) << 28) |
+              (text_color & 0x00ffffffu));
+    }
+  }
+  return true;
+}
+
+bool TryMeasureGdiAtlas(const char* text, int len, const FontInfo* font,
+                        int* width, int* height) {
+  if (!FontMatchesGdiAtlas(font)) return false;
+  EnsureGdiFontAtlas();
+  *width = 0;
+  *height = 0;
+  if (!g_gdi_font_atlas_loaded) return true;
+  *width = GdiAtlasTextWidth(text, len);
+  *height = g_gdi_font_atlas_header.text_height;
+  return true;
+}
 
 std::vector<unsigned char> g_font_file_data;
 stbtt_fontinfo g_font_stb;
@@ -178,8 +542,15 @@ int AnsiCodepoint(unsigned char ch) {
 // Returns rendered width.  Writes alpha-blended glyphs into dib->pixels.
 int RenderTextToDIB(DibSection* dib, int x, int y,
                     const char* text, int len,
-                    FontInfo* finfo, uint32_t text_color) {
+                    FontInfo* finfo, uint32_t text_color,
+                    int background_mode) {
   if (!dib || !dib->pixels || !text || len <= 0) return 0;
+  int atlas_width = 0;
+  if (TryRenderGdiAtlas(
+          dib, x, y, text, len, finfo, text_color, background_mode,
+          &atlas_width))
+    return atlas_width;
+  ++g_gdi_font_atlas_fallback_calls;
   EnsureFontRenderer();
   if (g_font_file_data.empty()) return 0;
 
@@ -245,6 +616,11 @@ int RenderTextToDIB(DibSection* dib, int x, int y,
 // Measure text width (same logic as RenderTextToDIB without drawing).
 int MeasureTextWidth(const char* text, int len, FontInfo* finfo) {
   if (!text || len <= 0) return 0;
+  int atlas_width = 0;
+  int atlas_height = 0;
+  if (TryMeasureGdiAtlas(
+          text, len, finfo, &atlas_width, &atlas_height))
+    return atlas_width;
   EnsureFontRenderer();
   if (g_font_file_data.empty()) return len * 8;
 
@@ -347,6 +723,19 @@ std::mutex g_mutex;
 std::unordered_set<FileHandle*> g_file_handles;
 std::unordered_set<FindHandle*> g_find_handles;
 std::unordered_set<InternetHandle*> g_internet_handles;
+std::unordered_map<HIMC, ImeContextState> g_ime_contexts;
+std::unordered_map<HWND, HIMC> g_window_ime_contexts;
+
+HIMC DefaultImeContext() {
+  return reinterpret_cast<HIMC>(static_cast<uintptr_t>(1));
+}
+
+ImeContextState* ImeStateFor(HIMC context) {
+  static ImeContextState default_context;
+  if (context == DefaultImeContext()) return &default_context;
+  auto found = g_ime_contexts.find(context);
+  return found == g_ime_contexts.end() ? nullptr : &found->second;
+}
 
 struct WindowState {
   LONG style = WS_OVERLAPPEDWINDOW;
@@ -2445,6 +2834,39 @@ void ApplyColorKeyRGBA(std::vector<uint8_t>* rgba, D3DCOLOR color_key) {
 
 extern "C" {
 
+unsigned int wyd_gdi_font_atlas_loaded() {
+  EnsureGdiFontAtlas();
+  return g_gdi_font_atlas_loaded ? 1u : 0u;
+}
+
+unsigned int wyd_gdi_font_atlas_textout_calls() {
+  return g_gdi_font_atlas_textout_calls;
+}
+
+unsigned int wyd_gdi_font_atlas_fallback_calls() {
+  return g_gdi_font_atlas_fallback_calls;
+}
+
+unsigned int wyd_gdi_font_atlas_last_width() {
+  return g_gdi_font_atlas_last_width;
+}
+
+unsigned int wyd_gdi_font_atlas_last_alpha_hash_lo() {
+  return static_cast<unsigned int>(
+      g_gdi_font_atlas_last_alpha_hash & 0xffffffffull);
+}
+
+unsigned int wyd_gdi_font_atlas_last_alpha_hash_hi() {
+  return static_cast<unsigned int>(
+      g_gdi_font_atlas_last_alpha_hash >> 32);
+}
+
+unsigned int wyd_gdi_font_atlas_last_alpha_histogram(unsigned int alpha) {
+  return alpha < g_gdi_font_atlas_last_alpha_histogram.size()
+      ? g_gdi_font_atlas_last_alpha_histogram[alpha]
+      : 0u;
+}
+
 void wyd_dinput_mouse_event(unsigned int msg, unsigned int wParam, int x, int y, int wheel_delta) {
   WydDInputMouseEvent(msg, wParam, x, y, wheel_delta);
 }
@@ -3173,16 +3595,27 @@ HBITMAP CreateDIBSection(HDC, const BITMAPINFO* pbmi, UINT, void** ppvBits, HAND
 }
 
 HFONT CreateFontA(int nHeight, int nWidth, int nEscapement, int nOrientation,
-                  int fnWeight, DWORD fdwItalic, DWORD, DWORD,
-                  DWORD fdwCharSet, DWORD, DWORD,
-                  DWORD, DWORD, LPCSTR lpszFace) {
-  (void)nWidth; (void)nEscapement; (void)nOrientation;
+                  int fnWeight, DWORD fdwItalic, DWORD fdwUnderline,
+                  DWORD fdwStrikeOut, DWORD fdwCharSet,
+                  DWORD fdwOutputPrecision, DWORD fdwClipPrecision,
+                  DWORD fdwQuality, DWORD fdwPitchAndFamily,
+                  LPCSTR lpszFace) {
   auto* h = NewOpaqueHandle();
   FontInfo info;
   info.face_name = (lpszFace && lpszFace[0]) ? lpszFace : "Tahoma";
   info.height = nHeight;
+  info.width = nWidth;
+  info.escapement = nEscapement;
+  info.orientation = nOrientation;
   info.weight = fnWeight;
   info.italic = (fdwItalic != 0);
+  info.underline = (fdwUnderline != 0);
+  info.strikeout = (fdwStrikeOut != 0);
+  info.charset = fdwCharSet;
+  info.out_precision = fdwOutputPrecision;
+  info.clip_precision = fdwClipPrecision;
+  info.quality = fdwQuality;
+  info.pitch_and_family = fdwPitchAndFamily;
   g_font_info[reinterpret_cast<void*>(h)] = info;
   return reinterpret_cast<HFONT>(h);
 }
@@ -3217,7 +3650,8 @@ BOOL TextOutA(HDC hdc, int x, int y, LPCSTR text, int count) {
 
   FontInfo* finfo = FontInfoFor(state->font);
   uint32_t text_color = 0xFF000000u | static_cast<uint32_t>(state->text_color & 0x00FFFFFFu);
-  RenderTextToDIB(dib, x, y, text, chars, finfo, text_color);
+  RenderTextToDIB(
+      dib, x, y, text, chars, finfo, text_color, state->bk_mode);
   return TRUE;
 }
 BOOL GetTextExtentPoint32A(HDC hdc, LPCSTR lpString, int c, SIZE* pSize) {
@@ -3232,9 +3666,17 @@ BOOL GetTextExtentPoint32A(HDC hdc, LPCSTR lpString, int c, SIZE* pSize) {
   }
   HdcState* state = HdcStateFor(hdc);
   FontInfo* finfo = state ? FontInfoFor(state->font) : nullptr;
-  pSize->cx = MeasureTextWidth(lpString, chars, finfo);
-  int font_h = finfo ? std::abs(finfo->height) : 14;
-  pSize->cy = font_h + 4;
+  int atlas_width = 0;
+  int atlas_height = 0;
+  if (TryMeasureGdiAtlas(
+          lpString, chars, finfo, &atlas_width, &atlas_height)) {
+    pSize->cx = atlas_width;
+    pSize->cy = atlas_height;
+  } else {
+    pSize->cx = MeasureTextWidth(lpString, chars, finfo);
+    int font_h = finfo ? std::abs(finfo->height) : 14;
+    pSize->cy = font_h + 4;
+  }
   return TRUE;
 }
 ATOM RegisterClassA(const WNDCLASSA* wndClass) {
@@ -3291,6 +3733,7 @@ HWND CreateWindowExA(DWORD,
 BOOL DestroyWindow(HWND hWnd) {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_windows.erase(hWnd);
+  g_window_ime_contexts.erase(hWnd);
   if (g_focus == hWnd) g_focus = nullptr;
   return TRUE;
 }
@@ -3647,22 +4090,81 @@ UINT ImmGetDescriptionA(HKL, LPSTR lpszDescription, UINT uBufLen) {
   return static_cast<UINT>(std::strlen(lpszDescription));
 }
 
-HIMC ImmCreateContext(void) { return reinterpret_cast<HIMC>(NewOpaqueHandle()); }
-BOOL ImmDestroyContext(HIMC) { return TRUE; }
-HIMC ImmGetContext(HWND) { return reinterpret_cast<HIMC>(1); }
-BOOL ImmReleaseContext(HWND, HIMC) { return TRUE; }
-HIMC ImmAssociateContext(HWND, HIMC hIMC) { return hIMC; }
-HWND ImmGetDefaultIMEWnd(HWND hWnd) { return hWnd; }
+HIMC ImmCreateContext(void) {
+  HIMC context = reinterpret_cast<HIMC>(NewOpaqueHandle());
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_ime_contexts.emplace(context, ImeContextState{});
+  return context;
+}
 
-BOOL ImmGetConversionStatus(HIMC, LPDWORD lpfdwConversion, LPDWORD lpfdwSentence) {
-  if (lpfdwConversion) *lpfdwConversion = 0;
-  if (lpfdwSentence) *lpfdwSentence = 0;
+BOOL ImmDestroyContext(HIMC hIMC) {
+  if (!hIMC || hIMC == DefaultImeContext()) return FALSE;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_ime_contexts.erase(hIMC) == 0) return FALSE;
+  for (auto& window : g_window_ime_contexts) {
+    if (window.second == hIMC) window.second = nullptr;
+  }
   return TRUE;
 }
 
-BOOL ImmSetConversionStatus(HIMC, DWORD, DWORD) { return TRUE; }
-BOOL ImmSetOpenStatus(HIMC, BOOL) { return TRUE; }
-BOOL ImmGetOpenStatus(HIMC) { return FALSE; }
+HIMC ImmGetContext(HWND hWnd) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  auto found = g_window_ime_contexts.find(hWnd);
+  return found == g_window_ime_contexts.end()
+      ? DefaultImeContext()
+      : found->second;
+}
+
+BOOL ImmReleaseContext(HWND, HIMC hIMC) {
+  return hIMC != nullptr ? TRUE : FALSE;
+}
+
+HIMC ImmAssociateContext(HWND hWnd, HIMC hIMC) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  auto found = g_window_ime_contexts.find(hWnd);
+  HIMC previous = found == g_window_ime_contexts.end()
+      ? DefaultImeContext()
+      : found->second;
+  g_window_ime_contexts[hWnd] = hIMC;
+  return previous;
+}
+HWND ImmGetDefaultIMEWnd(HWND hWnd) { return hWnd; }
+
+BOOL ImmGetConversionStatus(HIMC hIMC,
+                            LPDWORD lpfdwConversion,
+                            LPDWORD lpfdwSentence) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ImeContextState* state = ImeStateFor(hIMC);
+  if (!state) return FALSE;
+  if (lpfdwConversion) *lpfdwConversion = state->conversion;
+  if (lpfdwSentence) *lpfdwSentence = state->sentence;
+  return TRUE;
+}
+
+BOOL ImmSetConversionStatus(HIMC hIMC,
+                            DWORD fdwConversion,
+                            DWORD fdwSentence) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ImeContextState* state = ImeStateFor(hIMC);
+  if (!state) return FALSE;
+  state->conversion = fdwConversion;
+  state->sentence = fdwSentence;
+  return TRUE;
+}
+
+BOOL ImmSetOpenStatus(HIMC hIMC, BOOL fOpen) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ImeContextState* state = ImeStateFor(hIMC);
+  if (!state) return FALSE;
+  state->open = fOpen ? TRUE : FALSE;
+  return TRUE;
+}
+
+BOOL ImmGetOpenStatus(HIMC hIMC) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ImeContextState* state = ImeStateFor(hIMC);
+  return state ? state->open : FALSE;
+}
 
 void OutputDebugStringA(LPCSTR lpOutputString) {
   if (lpOutputString) std::fprintf(stderr, "[Debug] %s\n", lpOutputString);
@@ -5441,10 +5943,19 @@ struct FFPVertex {
   float cam_nrm_x = 0.0f;
   float cam_nrm_y = 0.0f;
   float cam_nrm_z = 1.0f;
+  float shader_fog_factor = 1.0f;
   uint8_t r = 255;
   uint8_t g = 255;
   uint8_t b = 255;
   uint8_t a = 255;
+  float shader_diffuse_r = 1.0f;
+  float shader_diffuse_g = 1.0f;
+  float shader_diffuse_b = 1.0f;
+  float shader_diffuse_a = 1.0f;
+  float shader_specular_r = 0.0f;
+  float shader_specular_g = 0.0f;
+  float shader_specular_b = 0.0f;
+  float shader_specular_a = 0.0f;
 };
 
 struct WasmDrawScratch {
@@ -5474,6 +5985,8 @@ struct WasmFFPProgram {
   GLint attr_cam_pos = -1;
   GLint attr_cam_nrm = -1;
   GLint attr_color = -1;
+  GLint attr_shader_diffuse = -1;
+  GLint attr_shader_specular = -1;
   GLint uni_sampler0 = -1;
   GLint uni_sampler1 = -1;
   GLint uni_use_texture0 = -1;
@@ -5513,6 +6026,8 @@ struct WasmFFPProgram {
   GLint uni_fog_end = -1;
   GLint uni_fog_density = -1;
   GLint uni_range_fog_enable = -1;
+  GLint uni_use_skin_shader_outputs = -1;
+  GLint uni_specular_enable = -1;
   std::array<UniformCacheEntry, 128> uniform_cache{};
   bool ready = false;
 };
@@ -5610,7 +6125,7 @@ T ReadUnaligned(const uint8_t* ptr) {
 }
 
 uint64_t Fnv1a64(const uint8_t* data, size_t size) {
-  constexpr uint64_t kOffset = 1469598103934665603ull;
+  constexpr uint64_t kOffset = 14695981039346656037ull;
   constexpr uint64_t kPrime = 1099511628211ull;
   uint64_t h = kOffset;
   for (size_t i = 0; i < size; ++i) {
@@ -7355,39 +7870,122 @@ float ShaderConst(UINT reg, UINT component) {
   return g_ffp_state.vertex_shader_constants[index];
 }
 
-D3DXVECTOR3 TransformPositionBySkinMatrix(const D3DXVECTOR3& position, UINT bone_index) {
-  const UINT safe_bone = std::min<UINT>(bone_index, 79u);
-  const UINT reg = 9u + safe_bone * 3u;
+enum class SkinMeshFogFormula : uint8_t {
+  kRadialC95,
+  kLinearC6,
+};
+
+struct SkinMeshShaderProfile {
+  uint64_t hash;
+  uint32_t dword_count;
+  uint8_t influence_count;
+  bool transform_normal_by_c92;
+  bool diffuse_uses_ndotl;
+  uint8_t secondary_color_component;
+  uint8_t stage1_offset_component;
+  SkinMeshFogFormula fog_formula;
+};
+
+// These hashes are FNV-1a over the exact DWORD stream through D3DSIO_END.
+// The profiles below are a direct transcription of the shipped vs_1_1
+// skinmesh1..8 bytecode, not a visual approximation.
+constexpr std::array<SkinMeshShaderProfile, 8> kSkinMeshShaderProfiles{{
+    {0x1c5fbfa394385e90ull, 117u, 1u, false, true, 2u, 1u, SkinMeshFogFormula::kRadialC95},
+    {0x851b469b88956e6aull, 154u, 2u, true, true, 1u, 2u, SkinMeshFogFormula::kLinearC6},
+    {0x7502e7de3a0f9798ull, 175u, 3u, true, true, 1u, 2u, SkinMeshFogFormula::kLinearC6},
+    {0xc73a19e04a083e83ull, 196u, 4u, true, true, 1u, 2u, SkinMeshFogFormula::kLinearC6},
+    {0x64c1cfa12def9648ull, 116u, 1u, true, false, 1u, 2u, SkinMeshFogFormula::kLinearC6},
+    {0xe5a5dfb6b216f392ull, 153u, 2u, true, false, 1u, 2u, SkinMeshFogFormula::kLinearC6},
+    {0x2dd04e906789c060ull, 174u, 3u, true, false, 1u, 2u, SkinMeshFogFormula::kLinearC6},
+    {0xecfd7d76250484cbull, 195u, 4u, true, false, 1u, 2u, SkinMeshFogFormula::kLinearC6},
+}};
+
+const SkinMeshShaderProfile* ActiveSkinMeshShaderProfile() {
+  const DummyDirect3DVertexShader9* shader = AsVertexShader(g_ffp_state.vertex_shader);
+  if (!shader || shader->version_token != 0xFFFE0101u) return nullptr;
+  for (const SkinMeshShaderProfile& profile : kSkinMeshShaderProfiles) {
+    if (profile.hash == shader->hash && profile.dword_count == shader->dword_count) return &profile;
+  }
+  return nullptr;
+}
+
+UINT SkinMatrixStartRegisterFromPackedIndex(uint8_t packed_index) {
+  // D3DDECLTYPE_D3DCOLOR reaches v2 normalized to [0,1]. The official
+  // shaders multiply v2.zyxw by c0.w (765.01001) and copy the result into
+  // a0.x, yielding the three-register offset of the selected bone.
+  const float address =
+      (static_cast<float>(packed_index) / 255.0f) * ShaderConst(0u, 3u);
+  const int register_offset = std::max(0, static_cast<int>(address));
+  return 9u + static_cast<UINT>(register_offset);
+}
+
+D3DXVECTOR3 TransformPositionBySkinRegister(const D3DXVECTOR3& position, UINT reg) {
   const float x = position.x;
   const float y = position.y;
   const float z = position.z;
   return D3DXVECTOR3(
-      x * ShaderConst(reg + 0, 0) + y * ShaderConst(reg + 0, 1) + z * ShaderConst(reg + 0, 2) + ShaderConst(reg + 0, 3),
-      x * ShaderConst(reg + 1, 0) + y * ShaderConst(reg + 1, 1) + z * ShaderConst(reg + 1, 2) + ShaderConst(reg + 1, 3),
-      x * ShaderConst(reg + 2, 0) + y * ShaderConst(reg + 2, 1) + z * ShaderConst(reg + 2, 2) + ShaderConst(reg + 2, 3));
+      x * ShaderConst(reg + 0u, 0u) + y * ShaderConst(reg + 0u, 1u) +
+          z * ShaderConst(reg + 0u, 2u) + ShaderConst(reg + 0u, 3u),
+      x * ShaderConst(reg + 1u, 0u) + y * ShaderConst(reg + 1u, 1u) +
+          z * ShaderConst(reg + 1u, 2u) + ShaderConst(reg + 1u, 3u),
+      x * ShaderConst(reg + 2u, 0u) + y * ShaderConst(reg + 2u, 1u) +
+          z * ShaderConst(reg + 2u, 2u) + ShaderConst(reg + 2u, 3u));
+}
+
+D3DXVECTOR3 TransformNormalBySkinRegister(const D3DXVECTOR3& normal, UINT reg) {
+  const float x = normal.x;
+  const float y = normal.y;
+  const float z = normal.z;
+  return D3DXVECTOR3(
+      x * ShaderConst(reg + 0u, 0u) + y * ShaderConst(reg + 0u, 1u) +
+          z * ShaderConst(reg + 0u, 2u),
+      x * ShaderConst(reg + 1u, 0u) + y * ShaderConst(reg + 1u, 1u) +
+          z * ShaderConst(reg + 1u, 2u),
+      x * ShaderConst(reg + 2u, 0u) + y * ShaderConst(reg + 2u, 1u) +
+          z * ShaderConst(reg + 2u, 2u));
+}
+
+D3DXVECTOR3 TransformPositionBySkinMatrix(const D3DXVECTOR3& position, UINT bone_index) {
+  const UINT safe_bone = std::min<UINT>(bone_index, 79u);
+  const UINT reg = 9u + safe_bone * 3u;
+  return TransformPositionBySkinRegister(position, reg);
 }
 
 D3DXVECTOR3 TransformNormalBySkinMatrix(const D3DXVECTOR3& normal, UINT bone_index) {
   const UINT safe_bone = std::min<UINT>(bone_index, 79u);
   const UINT reg = 9u + safe_bone * 3u;
+  return TransformNormalBySkinRegister(normal, reg);
+}
+
+D3DXVECTOR3 TransformNormalByShaderMatrix3(const D3DXVECTOR3& normal, UINT start_reg) {
   const float x = normal.x;
   const float y = normal.y;
   const float z = normal.z;
   return D3DXVECTOR3(
-      x * ShaderConst(reg + 0, 0) + y * ShaderConst(reg + 0, 1) + z * ShaderConst(reg + 0, 2),
-      x * ShaderConst(reg + 1, 0) + y * ShaderConst(reg + 1, 1) + z * ShaderConst(reg + 1, 2),
-      x * ShaderConst(reg + 2, 0) + y * ShaderConst(reg + 2, 1) + z * ShaderConst(reg + 2, 2));
+      x * ShaderConst(start_reg + 0u, 0u) + y * ShaderConst(start_reg + 0u, 1u) +
+          z * ShaderConst(start_reg + 0u, 2u),
+      x * ShaderConst(start_reg + 1u, 0u) + y * ShaderConst(start_reg + 1u, 1u) +
+          z * ShaderConst(start_reg + 1u, 2u),
+      x * ShaderConst(start_reg + 2u, 0u) + y * ShaderConst(start_reg + 2u, 1u) +
+          z * ShaderConst(start_reg + 2u, 2u));
 }
 
-D3DXVECTOR4 TransformPositionByShaderMatrix4(const D3DXVECTOR3& position, UINT start_reg) {
+D3DXVECTOR4 TransformPositionByShaderMatrix4(
+    const D3DXVECTOR3& position,
+    UINT start_reg,
+    float position_w = 1.0f) {
   const float x = position.x;
   const float y = position.y;
   const float z = position.z;
   return D3DXVECTOR4(
-      x * ShaderConst(start_reg + 0, 0) + y * ShaderConst(start_reg + 0, 1) + z * ShaderConst(start_reg + 0, 2) + ShaderConst(start_reg + 0, 3),
-      x * ShaderConst(start_reg + 1, 0) + y * ShaderConst(start_reg + 1, 1) + z * ShaderConst(start_reg + 1, 2) + ShaderConst(start_reg + 1, 3),
-      x * ShaderConst(start_reg + 2, 0) + y * ShaderConst(start_reg + 2, 1) + z * ShaderConst(start_reg + 2, 2) + ShaderConst(start_reg + 2, 3),
-      x * ShaderConst(start_reg + 3, 0) + y * ShaderConst(start_reg + 3, 1) + z * ShaderConst(start_reg + 3, 2) + ShaderConst(start_reg + 3, 3));
+      x * ShaderConst(start_reg + 0u, 0u) + y * ShaderConst(start_reg + 0u, 1u) +
+          z * ShaderConst(start_reg + 0u, 2u) + position_w * ShaderConst(start_reg + 0u, 3u),
+      x * ShaderConst(start_reg + 1u, 0u) + y * ShaderConst(start_reg + 1u, 1u) +
+          z * ShaderConst(start_reg + 1u, 2u) + position_w * ShaderConst(start_reg + 1u, 3u),
+      x * ShaderConst(start_reg + 2u, 0u) + y * ShaderConst(start_reg + 2u, 1u) +
+          z * ShaderConst(start_reg + 2u, 2u) + position_w * ShaderConst(start_reg + 2u, 3u),
+      x * ShaderConst(start_reg + 3u, 0u) + y * ShaderConst(start_reg + 3u, 1u) +
+          z * ShaderConst(start_reg + 3u, 2u) + position_w * ShaderConst(start_reg + 3u, 3u));
 }
 
 void EncodeFloatColor(
@@ -7723,36 +8321,59 @@ bool DecodeVertexFromDeclaration(
     decoded.tex1_v = decoded.tex0_v;
   }
 
+  const SkinMeshShaderProfile* skinmesh_profile =
+      decoded.has_blend_indices ? ActiveSkinMeshShaderProfile() : nullptr;
+  if (skinmesh_profile) {
+    // skinmesh5 declares a blend-weight input but intentionally ignores it.
+    // Always take the influence count from the matched bytecode.
+    decoded.influence_count = skinmesh_profile->influence_count;
+  }
+
   if (decoded.influence_count > 1) {
     float explicit_sum = 0.0f;
     for (UINT i = 0; i + 1 < decoded.influence_count && i < 4; ++i) explicit_sum += decoded.weights[i];
-    const float inferred = std::max(0.0f, 1.0f - explicit_sum);
+    const float inferred =
+        skinmesh_profile ? (1.0f - explicit_sum) : std::max(0.0f, 1.0f - explicit_sum);
     decoded.weights[decoded.influence_count - 1] = inferred;
   } else {
     decoded.weights[0] = 1.0f;
   }
 
-  float weight_sum = 0.0f;
-  for (UINT i = 0; i < decoded.influence_count && i < 4; ++i) weight_sum += decoded.weights[i];
-  if (weight_sum <= 1.0e-6f) {
-    decoded.weights = {1.0f, 0.0f, 0.0f, 0.0f};
-    decoded.influence_count = 1;
-    weight_sum = 1.0f;
+  if (!skinmesh_profile) {
+    float weight_sum = 0.0f;
+    for (UINT i = 0; i < decoded.influence_count && i < 4; ++i) weight_sum += decoded.weights[i];
+    if (weight_sum <= 1.0e-6f) {
+      decoded.weights = {1.0f, 0.0f, 0.0f, 0.0f};
+      decoded.influence_count = 1;
+    }
   }
 
   const bool use_skinning = decoded.has_blend_indices && (g_ffp_state.vertex_shader != nullptr);
+  const bool use_known_skinmesh = use_skinning && skinmesh_profile;
   D3DXVECTOR3 cam_pos{};
   D3DXVECTOR3 cam_nrm(0.0f, 0.0f, 1.0f);
+  D3DXVECTOR3 skin_nrm(0.0f, 0.0f, 1.0f);
 
   if (use_skinning) {
     D3DXVECTOR3 accum_pos(0.0f, 0.0f, 0.0f);
     D3DXVECTOR3 accum_nrm(0.0f, 0.0f, 0.0f);
     for (UINT i = 0; i < decoded.influence_count && i < 4; ++i) {
-      float w = decoded.weights[i];
-      if (w <= 1.0e-6f) continue;
-      const UINT bone_index = (palette_size > 0u) ? std::min<UINT>(decoded.indices[i], palette_size - 1u) : decoded.indices[i];
-      const D3DXVECTOR3 bone_pos = TransformPositionBySkinMatrix(decoded.position, bone_index);
-      const D3DXVECTOR3 bone_nrm = TransformNormalBySkinMatrix(decoded.normal, bone_index);
+      const float w = decoded.weights[i];
+      if (!use_known_skinmesh && w <= 1.0e-6f) continue;
+      D3DXVECTOR3 bone_pos{};
+      D3DXVECTOR3 bone_nrm{};
+      if (use_known_skinmesh) {
+        const UINT matrix_reg = SkinMatrixStartRegisterFromPackedIndex(decoded.indices[i]);
+        bone_pos = TransformPositionBySkinRegister(decoded.position, matrix_reg);
+        bone_nrm = TransformNormalBySkinRegister(decoded.normal, matrix_reg);
+      } else {
+        const UINT bone_index =
+            (palette_size > 0u)
+                ? std::min<UINT>(decoded.indices[i], palette_size - 1u)
+                : decoded.indices[i];
+        bone_pos = TransformPositionBySkinMatrix(decoded.position, bone_index);
+        bone_nrm = TransformNormalBySkinMatrix(decoded.normal, bone_index);
+      }
       accum_pos.x += bone_pos.x * w;
       accum_pos.y += bone_pos.y * w;
       accum_pos.z += bone_pos.z * w;
@@ -7761,11 +8382,23 @@ bool DecodeVertexFromDeclaration(
       accum_nrm.z += bone_nrm.z * w;
     }
     cam_pos = accum_pos;
-    cam_nrm = accum_nrm;
-    if (std::fabs(cam_nrm.x) > 1.0e-6f || std::fabs(cam_nrm.y) > 1.0e-6f || std::fabs(cam_nrm.z) > 1.0e-6f) {
-      D3DXVec3Normalize(&cam_nrm, &cam_nrm);
+    if (use_known_skinmesh) {
+      // The bytecode normalizes the blended normal before the optional
+      // inverse-view-transpose c92..c94 transform.
+      skin_nrm = Normalize3(accum_nrm);
+      cam_nrm = skinmesh_profile->transform_normal_by_c92
+                    ? Normalize3(TransformNormalByShaderMatrix3(skin_nrm, 92u))
+                    : skin_nrm;
     } else {
-      cam_nrm = D3DXVECTOR3(0.0f, 0.0f, 1.0f);
+      cam_nrm = accum_nrm;
+      if (std::fabs(cam_nrm.x) > 1.0e-6f ||
+          std::fabs(cam_nrm.y) > 1.0e-6f ||
+          std::fabs(cam_nrm.z) > 1.0e-6f) {
+        D3DXVec3Normalize(&cam_nrm, &cam_nrm);
+      } else {
+        cam_nrm = D3DXVECTOR3(0.0f, 0.0f, 1.0f);
+      }
+      skin_nrm = cam_nrm;
     }
   } else {
     D3DXMATRIX world_view{};
@@ -7786,7 +8419,10 @@ bool DecodeVertexFromDeclaration(
 
   D3DXVECTOR4 clip{};
   if (use_skinning) {
-    clip = TransformPositionByShaderMatrix4(cam_pos, 2u);
+    clip = TransformPositionByShaderMatrix4(
+        cam_pos,
+        2u,
+        use_known_skinmesh ? ShaderConst(0u, 0u) : 1.0f);
   } else {
     D3DXVec3Transform(&clip, &cam_pos, reinterpret_cast<const D3DXMATRIX*>(&g_ffp_state.proj));
   }
@@ -7800,8 +8436,18 @@ bool DecodeVertexFromDeclaration(
   out_vertex->z = ((g_debug_ffp_flags & kDebugUseRawClipZ) != 0u) ? clip.z : (2.0f * clip.z - clip.w);
   out_vertex->u0 = decoded.tex0_u;
   out_vertex->v0 = decoded.tex0_v;
-  out_vertex->u1 = decoded.tex1_u;
-  out_vertex->v1 = decoded.tex1_v;
+  if (use_known_skinmesh) {
+    const float stage1_offset =
+        ShaderConst(0u, skinmesh_profile->stage1_offset_component);
+    // The shipped shaders deliberately write (normal.x + offset,
+    // skinnedPosition.y + offset) to oT1. In particular, oT1.y is not
+    // normal.y and must not be copied from oT0.
+    out_vertex->u1 = skin_nrm.x + stage1_offset;
+    out_vertex->v1 = cam_pos.y + stage1_offset;
+  } else {
+    out_vertex->u1 = decoded.tex1_u;
+    out_vertex->v1 = decoded.tex1_v;
+  }
   out_vertex->cam_pos_x = cam_pos.x;
   out_vertex->cam_pos_y = cam_pos.y;
   out_vertex->cam_pos_z = cam_pos.z;
@@ -7809,7 +8455,62 @@ bool DecodeVertexFromDeclaration(
   out_vertex->cam_nrm_y = cam_nrm.y;
   out_vertex->cam_nrm_z = cam_nrm.z;
 
-  if (use_skinning) {
+  if (use_known_skinmesh) {
+    if (skinmesh_profile->fog_formula == SkinMeshFogFormula::kRadialC95) {
+      const float dx = ShaderConst(6u, 0u) - cam_pos.x;
+      const float dy = ShaderConst(6u, 1u) - cam_pos.y;
+      const float dz = ShaderConst(6u, 2u) - cam_pos.z;
+      const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+      out_vertex->shader_fog_factor = std::min(
+          std::max(
+              (ShaderConst(95u, 1u) - distance) * ShaderConst(95u, 2u),
+              ShaderConst(95u, 3u)),
+          ShaderConst(0u, 0u));
+    } else {
+      out_vertex->shader_fog_factor = std::min(
+          std::max(
+              (ShaderConst(6u, 1u) - cam_pos.z) * ShaderConst(6u, 2u),
+              ShaderConst(6u, 3u)),
+          ShaderConst(6u, 0u));
+    }
+
+    const D3DXVECTOR3 light(
+        ShaderConst(1u, 0u),
+        ShaderConst(1u, 1u),
+        ShaderConst(1u, 2u));
+    const float ndotl = std::max(0.0f, Dot3(cam_nrm, light));
+    const float diffuse_scale =
+        skinmesh_profile->diffuse_uses_ndotl ? ndotl : 1.0f;
+    const float color_limit = ShaderConst(0u, 0u);
+    out_vertex->shader_diffuse_r = std::min(
+        ShaderConst(7u, 0u) + ShaderConst(8u, 0u) * diffuse_scale,
+        color_limit);
+    out_vertex->shader_diffuse_g = std::min(
+        ShaderConst(7u, 1u) + ShaderConst(8u, 1u) * diffuse_scale,
+        color_limit);
+    out_vertex->shader_diffuse_b = std::min(
+        ShaderConst(7u, 2u) + ShaderConst(8u, 2u) * diffuse_scale,
+        color_limit);
+    out_vertex->shader_diffuse_a = std::min(
+        ShaderConst(7u, 3u) + ShaderConst(8u, 3u) * diffuse_scale,
+        color_limit);
+
+    const float secondary =
+        ShaderConst(0u, skinmesh_profile->secondary_color_component);
+    out_vertex->shader_specular_r = secondary;
+    out_vertex->shader_specular_g = secondary;
+    out_vertex->shader_specular_b = secondary;
+    out_vertex->shader_specular_a = secondary;
+    EncodeFloatColor(
+        out_vertex->shader_diffuse_r,
+        out_vertex->shader_diffuse_g,
+        out_vertex->shader_diffuse_b,
+        out_vertex->shader_diffuse_a,
+        &out_vertex->r,
+        &out_vertex->g,
+        &out_vertex->b,
+        &out_vertex->a);
+  } else if (use_skinning) {
     const D3DXVECTOR3 light_dir = Normalize3(D3DXVECTOR3(ShaderConst(1u, 0), ShaderConst(1u, 1), ShaderConst(1u, 2)));
     const float ndotl = std::max(0.0f, Dot3(cam_nrm, light_dir));
     const float diff_r = ShaderConst(8u, 0);
@@ -7991,8 +8692,10 @@ attribute vec4 aPos;
 attribute vec2 aUV0;
 attribute vec2 aUV1;
 attribute vec3 aCamPos;
-attribute vec3 aCamNormal;
+attribute vec4 aCamNormal;
 attribute vec4 aColor;
+attribute vec4 aShaderDiffuse;
+attribute vec4 aShaderSpecular;
 uniform int uStage0TexcoordSet;
 uniform int uStage1TexcoordSet;
 uniform int uStage0TCIMode;
@@ -8007,9 +8710,11 @@ uniform float uFogStart;
 uniform float uFogEnd;
 uniform float uFogDensity;
 uniform int uRangeFogEnable;
+uniform mediump int uUseSkinShaderOutputs;
 varying vec2 vUV0;
 varying vec2 vUV1;
 varying vec4 vColor;
+varying vec4 vSpecular;
 varying float vFogFactor;
 
 vec2 chooseBaseTexcoord(int setIndex) {
@@ -8017,7 +8722,7 @@ vec2 chooseBaseTexcoord(int setIndex) {
 }
 
 vec2 generatedTexcoord(int tciMode) {
-  vec3 n = normalize(aCamNormal);
+  vec3 n = normalize(aCamNormal.xyz);
   vec3 e = normalize(-aCamPos);
   if (tciMode == 1) return n.xy;
   if (tciMode == 2) return aCamPos.xy;
@@ -8069,8 +8774,15 @@ void main() {
   vec2 base1 = resolveTexcoord(uStage1TexcoordSet, uStage1TCIMode);
   vUV0 = transformTexcoord(base0, uTexTransform0, uTexTransformFlags0);
   vUV1 = transformTexcoord(base1, uTexTransform1, uTexTransformFlags1);
-  vColor = aColor;
-  vFogFactor = computeFogFactor(aCamPos);
+  if (uUseSkinShaderOutputs != 0) {
+    vColor = aShaderDiffuse;
+    vSpecular = aShaderSpecular;
+    vFogFactor = (uFogEnable != 0) ? aCamNormal.w : 1.0;
+  } else {
+    vColor = aColor;
+    vSpecular = vec4(0.0);
+    vFogFactor = computeFogFactor(aCamPos);
+  }
 }
 )GLSL";
 
@@ -8101,9 +8813,12 @@ uniform float uAlphaRef;
 uniform int uAlphaFunc;
 uniform int uDebugFlags;
 uniform vec4 uFogColor;
+uniform mediump int uUseSkinShaderOutputs;
+uniform int uSpecularEnable;
 varying vec2 vUV0;
 varying vec2 vUV1;
 varying vec4 vColor;
+varying vec4 vSpecular;
 varying float vFogFactor;
 
 vec4 resolveArg(int arg, vec4 texel, vec4 diffuse, vec4 currentColor) {
@@ -8224,6 +8939,9 @@ void main() {
   }
   currentRgb = stage1Rgb;
   currentA = stage1A;
+  if (uUseSkinShaderOutputs != 0 && uSpecularEnable != 0) {
+    currentRgb += vSpecular.rgb;
+  }
 
   vec4 outColor = vec4(clamp(currentRgb, 0.0, 1.0), clamp(currentA, 0.0, 1.0));
   if (uAlphaTestEnable != 0 && !alphaTestPass(outColor.a, uAlphaRef, uAlphaFunc)) discard;
@@ -8249,6 +8967,8 @@ void main() {
   glBindAttribLocation(program, 3, "aCamPos");
   glBindAttribLocation(program, 4, "aCamNormal");
   glBindAttribLocation(program, 5, "aColor");
+  glBindAttribLocation(program, 6, "aShaderDiffuse");
+  glBindAttribLocation(program, 7, "aShaderSpecular");
   glLinkProgram(program);
   glDeleteShader(vs);
   glDeleteShader(fs);
@@ -8278,6 +8998,8 @@ void main() {
   g_ffp_program.attr_cam_pos = 3;
   g_ffp_program.attr_cam_nrm = 4;
   g_ffp_program.attr_color = 5;
+  g_ffp_program.attr_shader_diffuse = 6;
+  g_ffp_program.attr_shader_specular = 7;
   g_ffp_program.uni_sampler0 = glGetUniformLocation(program, "uSampler0");
   g_ffp_program.uni_sampler1 = glGetUniformLocation(program, "uSampler1");
   g_ffp_program.uni_use_texture0 = glGetUniformLocation(program, "uUseTexture0");
@@ -8317,6 +9039,10 @@ void main() {
   g_ffp_program.uni_fog_end = glGetUniformLocation(program, "uFogEnd");
   g_ffp_program.uni_fog_density = glGetUniformLocation(program, "uFogDensity");
   g_ffp_program.uni_range_fog_enable = glGetUniformLocation(program, "uRangeFogEnable");
+  g_ffp_program.uni_use_skin_shader_outputs =
+      glGetUniformLocation(program, "uUseSkinShaderOutputs");
+  g_ffp_program.uni_specular_enable =
+      glGetUniformLocation(program, "uSpecularEnable");
   g_ffp_program.ready = true;
   return true;
 }
@@ -8685,6 +9411,18 @@ void ApplyFFPUniforms(bool has_stage0_texture, bool has_stage1_texture) {
   SetUniform1iCached(
       g_ffp_program.uni_blend_enable,
       g_wasm_d3d9_state.blend_enabled ? 1 : 0);
+  const DummyDirect3DVertexDeclaration9* active_decl =
+      AsVertexDeclaration(g_ffp_state.vertex_decl);
+  const bool use_skin_shader_outputs =
+      ActiveSkinMeshShaderProfile() != nullptr &&
+      active_decl != nullptr &&
+      DeclarationUsesD3DColorBlendIndices(*active_decl, nullptr);
+  SetUniform1iCached(
+      g_ffp_program.uni_use_skin_shader_outputs,
+      use_skin_shader_outputs ? 1 : 0);
+  SetUniform1iCached(
+      g_ffp_program.uni_specular_enable,
+      g_wasm_d3d9_state.specular_enable ? 1 : 0);
 
   const bool alpha_test_active =
       ((g_debug_ffp_flags & kDebugDisableAlphaTest) == 0u) &&
@@ -8966,10 +9704,28 @@ FFPVertex LerpFFPVertex(const FFPVertex& a, const FFPVertex& b, float t) {
   out.cam_nrm_x = lerpf(a.cam_nrm_x, b.cam_nrm_x);
   out.cam_nrm_y = lerpf(a.cam_nrm_y, b.cam_nrm_y);
   out.cam_nrm_z = lerpf(a.cam_nrm_z, b.cam_nrm_z);
+  out.shader_fog_factor =
+      lerpf(a.shader_fog_factor, b.shader_fog_factor);
   out.r = static_cast<uint8_t>(std::round(lerpf(static_cast<float>(a.r), static_cast<float>(b.r))));
   out.g = static_cast<uint8_t>(std::round(lerpf(static_cast<float>(a.g), static_cast<float>(b.g))));
   out.b = static_cast<uint8_t>(std::round(lerpf(static_cast<float>(a.b), static_cast<float>(b.b))));
   out.a = static_cast<uint8_t>(std::round(lerpf(static_cast<float>(a.a), static_cast<float>(b.a))));
+  out.shader_diffuse_r =
+      lerpf(a.shader_diffuse_r, b.shader_diffuse_r);
+  out.shader_diffuse_g =
+      lerpf(a.shader_diffuse_g, b.shader_diffuse_g);
+  out.shader_diffuse_b =
+      lerpf(a.shader_diffuse_b, b.shader_diffuse_b);
+  out.shader_diffuse_a =
+      lerpf(a.shader_diffuse_a, b.shader_diffuse_a);
+  out.shader_specular_r =
+      lerpf(a.shader_specular_r, b.shader_specular_r);
+  out.shader_specular_g =
+      lerpf(a.shader_specular_g, b.shader_specular_g);
+  out.shader_specular_b =
+      lerpf(a.shader_specular_b, b.shader_specular_b);
+  out.shader_specular_a =
+      lerpf(a.shader_specular_a, b.shader_specular_a);
   return out;
 }
 
@@ -9454,6 +10210,10 @@ void BindFFPProgramAndVertexInput() {
   glEnableVertexAttribArray(static_cast<GLuint>(g_ffp_program.attr_cam_pos));
   glEnableVertexAttribArray(static_cast<GLuint>(g_ffp_program.attr_cam_nrm));
   glEnableVertexAttribArray(static_cast<GLuint>(g_ffp_program.attr_color));
+  glEnableVertexAttribArray(
+      static_cast<GLuint>(g_ffp_program.attr_shader_diffuse));
+  glEnableVertexAttribArray(
+      static_cast<GLuint>(g_ffp_program.attr_shader_specular));
 
   glVertexAttribPointer(
       static_cast<GLuint>(g_ffp_program.attr_pos),
@@ -9485,7 +10245,7 @@ void BindFFPProgramAndVertexInput() {
       reinterpret_cast<const void*>(offsetof(FFPVertex, cam_pos_x)));
   glVertexAttribPointer(
       static_cast<GLuint>(g_ffp_program.attr_cam_nrm),
-      3,
+      4,
       GL_FLOAT,
       GL_FALSE,
       sizeof(FFPVertex),
@@ -9497,6 +10257,20 @@ void BindFFPProgramAndVertexInput() {
       GL_TRUE,
       sizeof(FFPVertex),
       reinterpret_cast<const void*>(offsetof(FFPVertex, r)));
+  glVertexAttribPointer(
+      static_cast<GLuint>(g_ffp_program.attr_shader_diffuse),
+      4,
+      GL_FLOAT,
+      GL_FALSE,
+      sizeof(FFPVertex),
+      reinterpret_cast<const void*>(offsetof(FFPVertex, shader_diffuse_r)));
+  glVertexAttribPointer(
+      static_cast<GLuint>(g_ffp_program.attr_shader_specular),
+      4,
+      GL_FLOAT,
+      GL_FALSE,
+      sizeof(FFPVertex),
+      reinterpret_cast<const void*>(offsetof(FFPVertex, shader_specular_r)));
   g_ffp_program.vertex_input_bound = true;
 }
 

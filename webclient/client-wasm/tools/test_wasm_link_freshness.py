@@ -35,6 +35,51 @@ BUILDER_SPEC.loader.exec_module(BUILDER)
 
 
 class WasmLinkFreshnessTests(unittest.TestCase):
+    def test_emxx_resolves_from_active_emsdk_when_path_is_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            emsdk = Path(temp)
+            emxx = emsdk / "upstream/emscripten/em++.exe"
+            emxx.parent.mkdir(parents=True)
+            emxx.write_bytes(b"fixture em++")
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"EMSDK": str(emsdk)},
+                    clear=False,
+                ),
+                mock.patch.object(CONTRACT.shutil, "which", return_value=None),
+            ):
+                self.assertEqual(
+                    CONTRACT.resolve_emxx(),
+                    str(emxx.resolve()),
+                )
+
+    def test_compare_ingress_controller_exports_are_linked(self) -> None:
+        linker_source = SCRIPT.read_text(encoding="utf-8")
+        required_exports = (
+            "_wyd_socket_compare_ingress_protocol_version",
+            "_wyd_socket_compare_ingress_status",
+            "_wyd_socket_compare_ingress_status_generation",
+            "_wyd_socket_compare_ingress_status_available",
+            "_wyd_socket_compare_ingress_status_capacity",
+            "_wyd_socket_compare_ingress_status_armed",
+            "_wyd_socket_compare_ingress_status_active",
+            "_wyd_socket_compare_ingress_status_frame_low",
+            "_wyd_socket_compare_ingress_status_frame_high",
+            "_wyd_socket_compare_ingress_status_arm_generation",
+            "_wyd_socket_compare_ingress_status_available_at_arm",
+            "_wyd_socket_compare_ingress_status_capacity_at_arm",
+            "_wyd_socket_compare_ingress_status_quota",
+            "_wyd_socket_compare_ingress_status_consumed",
+            "_wyd_socket_compare_ingress_status_remaining",
+            "_wyd_socket_compare_ingress_arm",
+            "_wyd_socket_compare_ingress_begin",
+            "_wyd_socket_compare_ingress_end",
+        )
+        for export in required_exports:
+            with self.subTest(export=export):
+                self.assertEqual(linker_source.count(f'"{export}"'), 1)
+
     @staticmethod
     def make_repo(root: Path) -> tuple[Path, Path, Path]:
         project = root / "Projects/TMProject"
@@ -503,6 +548,65 @@ class WasmLinkFreshnessTests(unittest.TestCase):
                 ):
                     LINKER.capture_startup_link_contract(**inputs)
 
+    def test_generated_gdi_preload_validates_its_binary_and_manifest_pair(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            inputs = self.make_startup_link_contract_inputs(root)
+            inputs.pop("asset")
+
+            tools = root / "webclient/client-wasm/tools"
+            tools.mkdir(parents=True)
+            (tools / "generate_gdi_font_atlas.cpp").write_text(
+                "int main() { return 0; }\n",
+                encoding="utf-8",
+            )
+            (tools / "build_gdi_font_atlas.py").write_text(
+                "# generated atlas builder\n",
+                encoding="utf-8",
+            )
+            generated = (
+                root
+                / "webclient/client-wasm/build/generated/gdi-font"
+            )
+            generated.mkdir(parents=True)
+            atlas = generated / "openwyd_gdi_tahoma12_a4.bin"
+            manifest = generated / "openwyd_gdi_tahoma12_a4.json"
+            atlas.write_bytes(b"certified atlas")
+            manifest.write_text("{}\n", encoding="utf-8")
+            generated_entries = [
+                (
+                    "webclient/client-wasm/build/generated/gdi-font/"
+                    "openwyd_gdi_tahoma12_a4.bin@/OpenWydGdiFontAtlas.bin"
+                ),
+                (
+                    "webclient/client-wasm/build/generated/gdi-font/"
+                    "openwyd_gdi_tahoma12_a4.json@/OpenWydGdiFontAtlas.json"
+                ),
+            ]
+            inputs["generated_preload_entries"] = generated_entries
+            inputs["preload_entries"] = [
+                *inputs["preload_entries"],
+                *generated_entries,
+            ]
+
+            with mock.patch.object(
+                LINKER,
+                "validate_gdi_font_atlas_manifest",
+            ) as validate:
+                contract = LINKER.capture_startup_link_contract(**inputs)
+
+            validate.assert_called_once_with(
+                root.resolve(),
+                manifest.resolve(),
+                atlas=atlas.resolve(),
+            )
+            self.assertEqual(
+                contract["preload"]["generated_entries"],
+                generated_entries,
+            )
+
     def test_startup_invalidation_removes_only_known_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             link_dir = Path(temp)
@@ -677,6 +781,11 @@ class WasmLinkFreshnessTests(unittest.TestCase):
                 mock.patch.object(LINKER, "compile_source"),
                 mock.patch.object(
                     LINKER,
+                    "build_gdi_font_atlas_preload",
+                    return_value=[],
+                ),
+                mock.patch.object(
+                    LINKER,
                     "read_preload_entries",
                     return_value=[],
                 ),
@@ -752,6 +861,11 @@ class WasmLinkFreshnessTests(unittest.TestCase):
                     return_value=([root / "obj/TM.o"], False),
                 ),
                 mock.patch.object(LINKER, "compile_source"),
+                mock.patch.object(
+                    LINKER,
+                    "build_gdi_font_atlas_preload",
+                    return_value=[],
+                ),
                 mock.patch.object(
                     LINKER,
                     "read_preload_entries",
@@ -839,6 +953,11 @@ class WasmLinkFreshnessTests(unittest.TestCase):
                     return_value=([root / "obj/TM.o"], False),
                 ),
                 mock.patch.object(LINKER, "compile_source"),
+                mock.patch.object(
+                    LINKER,
+                    "build_gdi_font_atlas_preload",
+                    return_value=[],
+                ),
                 mock.patch.object(
                     LINKER,
                     "read_preload_entries",

@@ -352,7 +352,6 @@ TMScene::~TMScene()
 
 	SAFE_DELETE(m_pControlContainer);
 
-	g_pObjectManager->m_pPreviousScene = nullptr;
 	g_pObjectManager->CleanUp();
 
 	m_pGround = nullptr;
@@ -2565,11 +2564,11 @@ void TMScene::Warp2(int nZoneX, int nZoneY)
 			if (!m_bCriticalError)
 				LogMsgCriticalError(10, 0, 0, 0, 0);
 
+			SAFE_DELETE(pGround);
 			m_bCriticalError = 1;
 			return;
 		}
 
-		TMGround* pOldGround = m_pGround;
 		m_pGround = pGround;
 
 		for (int i = 0; i < 2; ++i)
@@ -2596,7 +2595,7 @@ void TMScene::Warp2(int nZoneX, int nZoneY)
 			return;
 		}
 
-		memset(m_HeightMapData, 0, 4u);
+		memset(m_HeightMapData, 0, sizeof(m_HeightMapData));
 
 		for (int nY = 0; nY < 128; ++nY)
 			memcpy(m_HeightMapData[nY], m_pGround->m_pMaskData[nY], 128);

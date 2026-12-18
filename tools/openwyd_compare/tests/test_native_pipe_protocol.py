@@ -29,6 +29,34 @@ NATIVE_ROOT = REPO_ROOT / "Projects" / "TMProject"
 
 
 class NativePipeProtocolTests(unittest.TestCase):
+    def test_compare_disables_debug_secure_crt_fill_before_client_start(self) -> None:
+        implementation = (NATIVE_ROOT / "OpenWydCompare.cpp").read_text("utf-8")
+        header = (NATIVE_ROOT / "OpenWydCompare.h").read_text("utf-8")
+        new_app = (NATIVE_ROOT / "NewApp.cpp").read_text("utf-8")
+
+        self.assertIn("OpenWydComparePrepareProcessFromEnvironment", header)
+        prepare_start = implementation.index(
+            "void OpenWydComparePrepareProcessFromEnvironment()"
+        )
+        prepare_end = implementation.index(
+            "bool OpenWydCompareArmRandomFromEnvironment()", prepare_start
+        )
+        prepare_body = implementation[prepare_start:prepare_end]
+        self.assertIn('ReadEnvironment("OPENWYD_COMPARE_PIPE")', prepare_body)
+        self.assertIn("_CrtSetDebugFillThreshold(0);", prepare_body)
+        self.assertIn("static bool prepared = false;", prepare_body)
+
+        entry = new_app.index("int APIENTRY wWinMain")
+        prepare_call = new_app.index(
+            "OpenWydComparePrepareProcessFromEnvironment();", entry
+        )
+        random_call = new_app.index(
+            "OpenWydCompareArmRandomFromEnvironment();", prepare_call
+        )
+        client_construction = new_app.index("NewApp* newApp = new NewApp();", entry)
+        self.assertLess(prepare_call, random_call)
+        self.assertLess(random_call, client_construction)
+
     def test_commands_enforce_wire_integer_ranges(self) -> None:
         self.assertEqual(step_command(42, 1000), b"STEP 42 1000\n")
         self.assertEqual(step_command(MAX_FRAME_ID, MAX_TIME_MS).count(b"\n"), 1)
@@ -235,8 +263,13 @@ class NativePipeProtocolTests(unittest.TestCase):
             "const unsigned int pendingInputCount"
         )
         posted_input = implementation.index("PostMessageA(", staged_input)
+        drain_socket_notifications = implementation.index(
+            "DrainQueuedSocketNotificationsBeforeStep();",
+            posted_input,
+        )
         accepted_frame = implementation.index(
-            "g_compare.hasLastAcceptedFrame = true", posted_input
+            "g_compare.hasLastAcceptedFrame = true",
+            drain_socket_notifications,
         )
         pending_time = implementation.index(
             "g_compare.pendingTimeMs =", accepted_frame
@@ -246,10 +279,21 @@ class NativePipeProtocolTests(unittest.TestCase):
             "g_compare.stepPending = true", controlled_clock
         )
         self.assertLess(posted_input, accepted_frame)
+        self.assertLess(posted_input, drain_socket_notifications)
+        self.assertLess(drain_socket_notifications, accepted_frame)
         self.assertLess(accepted_frame, controlled_clock)
         self.assertLess(controlled_clock, step_pending)
         self.assertIn("input_post_failed_fatal", implementation)
         self.assertIn("fatal_protocol_state", implementation)
+        drain_start = implementation.index(
+            "void DrainQueuedSocketNotificationsBeforeStep()"
+        )
+        drain_end = implementation.index("bool ParseUnsigned", drain_start)
+        drain_body = implementation[drain_start:drain_end]
+        self.assertEqual(drain_body.count("PeekMessageA("), 2)
+        self.assertIn("WM_USER + 1", drain_body)
+        self.assertIn("WM_USER + 100", drain_body)
+        self.assertIn("DispatchMessageA(&message);", drain_body)
         run_tick = new_app.index("DWORD NewApp::RunTick")
         poll = new_app.index("OpenWydComparePoll();", run_tick)
         begin_before_dispatch = new_app.index(
@@ -290,9 +334,12 @@ class NativePipeProtocolTests(unittest.TestCase):
             "bool OpenWydCompareShouldDispatchMessage", begin_frame_end
         )
         paused_control = implementation[begin_frame_end:paused_control_end]
-        self.assertEqual(paused_control.count("PeekMessageA("), 2)
+        self.assertEqual(paused_control.count("PeekMessageA("), 4)
         self.assertIn("WM_QUIT,\n\t\tWM_QUIT,", paused_control)
         self.assertIn("WM_CLOSE,\n\t\t\tWM_CLOSE,", paused_control)
+        self.assertIn("WM_USER + 1,\n\t\t\tWM_USER + 1,", paused_control)
+        self.assertIn("WM_USER + 100,\n\t\t\tWM_USER + 100,", paused_control)
+        self.assertIn("Payload ingress remains closed", paused_control)
         self.assertNotIn("QS_ALLINPUT", paused_control)
         dispatch_filter_end = implementation.index(
             "bool OpenWydCompareTakeInjectedMouseMessage",
@@ -463,9 +510,64 @@ class NativePipeProtocolTests(unittest.TestCase):
             '\\"bytes_received\\":',
             '\\"last_sent_opcode\\":',
             '\\"last_received_opcode\\":',
+            '\\"ingress\\":',
+            '\\"quota_bytes\\":',
+            '\\"consumed_bytes\\":',
             '\\"random\\":{',
         ):
             self.assertIn(field, compare)
+
+    def test_compare_network_ingress_is_armed_before_every_step(self) -> None:
+        socket_header = (NATIVE_ROOT / "CPSock.h").read_text("utf-8")
+        socket_source = (NATIVE_ROOT / "CPSock.cpp").read_text("utf-8")
+        compare = (NATIVE_ROOT / "OpenWydCompare.cpp").read_text("utf-8")
+
+        self.assertIn("OPENWYD_COMPARE_INGRESS_BARRIER", socket_source)
+        self.assertIn("ioctlsocket(static_cast<SOCKET>(socket), FIONREAD", socket_source)
+        self.assertIn("WydCompareIngressReadLimit(sock, len)", socket_source)
+        self.assertIn("WydCompareIngressRecordRead(sock, received)", socket_source)
+        self.assertIn("WydCompareNetworkIngressStatus", socket_header)
+        self.assertIn("WYD_COMPARE_INGRESS_ARM_STALE", socket_header)
+
+        status_command = compare.index('if (command == "INGRESS_STATUS")')
+        arm_command = compare.index('if (command == "INGRESS_ARM")', status_command)
+        step_command = compare.index('if (command != "STEP")', arm_command)
+        requires_arm = compare.index(
+            "WydCompareNetworkIngressHasPendingFrame(frameId)",
+            step_command,
+        )
+        accepts_step = compare.index(
+            "g_compare.stepPending = true",
+            requires_arm,
+        )
+        self.assertLess(status_command, arm_command)
+        self.assertLess(arm_command, step_command)
+        self.assertLess(requires_arm, accepts_step)
+        self.assertIn("step_ingress_not_armed", compare[requires_arm:accepts_step])
+
+        begin_frame = compare.index("bool OpenWydCompareTryBeginFrame()")
+        begin_ingress = compare.index(
+            "WydCompareNetworkIngressBeginFrame(g_compare.pendingFrameId)",
+            begin_frame,
+        )
+        activate_frame = compare.index(
+            "g_compare.frameActive = true",
+            begin_ingress,
+        )
+        self.assertLess(begin_ingress, activate_frame)
+
+        after_present = compare.index("void OpenWydCompareOnAfterPresent")
+        verify_quota = compare.index(
+            "ingressStatus.consumedBytes != ingressStatus.quotaBytes",
+            after_present,
+        )
+        end_ingress = compare.index(
+            "WydCompareNetworkIngressEndFrame(g_compare.activeFrameId)",
+            verify_quota,
+        )
+        send_present = compare.index("SendLine(response.str());", end_ingress)
+        self.assertLess(verify_quota, end_ingress)
+        self.assertLess(end_ingress, send_present)
 
 
 if __name__ == "__main__":
