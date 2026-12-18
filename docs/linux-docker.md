@@ -29,18 +29,20 @@ Em plataformas como Coolify, selecione apenas `compose.yaml`: o serviço `web`
 fica acessível ao proxy interno pela porta 80, sem reservar uma porta do host
 compartilhado.
 
-A conta inicial é:
+Na configuração padrão, o navegador gera uma conta de teste e o DBSrv a
+reconhece com `OPENWYD_PUBLIC_DEMO=1`. Antes de expor uma instalação à internet,
+revise as contas incluídas na imagem e o acesso ao serviço web.
 
-```text
-conta: ADMIN
-senha: admin
-```
+O [teste de integração no Linux](https://github.com/alanpetry/OpenWyd/actions/workflows/linux.yml)
+compila as imagens em um executor temporário, aguarda os serviços e abre o cliente
+no Chromium. Ele confere a seleção de personagens, os bytes recebidos e enviados
+pelo socket e o contador de erros gráficos.
 
 O DBSrv e o TMSrv usam os dados originais em arquivos. Os volumes
 `dbsrv-data`, `tmsrv-data` e `common-data` preservam contas, personagens,
 guildas e estado compartilhado entre reinícios.
 
-Para voltar exatamente ao estado inicial incluído na imagem:
+**Reinicialização destrutiva**. O comando abaixo apaga os volumes, inclusive contas e personagens. Use apenas em um ambiente de teste descartável.
 
 ```bash
 docker compose down -v

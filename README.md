@@ -1,34 +1,70 @@
-<p align="center">
-  <img src="webclient/client-wasm/assets/openwyd.svg" width="390" alt="OpenWyd">
-</p>
+<a href="https://alanpetry.github.io/OpenWyd/"><img src="docs/media/header.svg" width="100%" alt="OpenWyd · Jogar no navegador"></a>
 
-[![Cliente de WYD rodando no Google Chrome para macOS](docs/media/browser.gif)](https://alanpetry.github.io/OpenWyd/)
+<a href="https://alanpetry.github.io/OpenWyd/"><img src="docs/media/openwyd-chrome.gif" width="100%" alt="Cliente de With Your Destiny em execução no Chrome para macOS"></a>
 
-<p align="center">
-  <a href="https://alanpetry.github.io/OpenWyd/"><strong>▶ Teste agora no navegador</strong></a>
-</p>
+O **OpenWyd** leva o cliente C++ de *With Your Destiny* ao navegador com WebAssembly e os servidores **TMSrv** e **DBSrv** ao Linux. Com Docker Compose, uma VPS hospeda o cliente e executa os dois servidores.
 
-**OpenWyd** leva o cliente de *With Your Destiny* ao navegador e os servidores **TMSrv** e **DBSrv** ao Linux. Com Docker Compose, uma VPS pode hospedar o cliente e os dois servidores.
+## Servidores Linux
+
+![Conexão do navegador ao Nginx por /ws, seguida pelo wsproxy na porta 8282, TMSrv na 8281 e DBSrv na 7514](docs/media/architecture.svg)
+
+O [Nginx](docker/nginx.conf) serve o cliente e encaminha `/ws` ao [wsproxy](webclient/server/wyd_tcp_proxy.py). O proxy transporta os pacotes binários do WYD entre WebSocket e TCP sem alterar seu conteúdo.
+
+- **[TMSrv](Servidor/Source/Code/TMSrv)** mantém o mundo em memória, processa movimento e combate e controla os NPCs.
+- **[DBSrv](Servidor/Source/Code/DBSrv)** autentica contas e salva personagens e guildas no formato de arquivos do servidor original.
+
+A [camada Linux](Servidor/Source/Compat) implementa as funções de temporização, mensagens e rede que dependiam do Win32. A [verificação de compatibilidade binária](Servidor/Source/Compat/layout_asserts.cpp) exige, entre outros tamanhos, 1.040 bytes para `STRUCT_MOB` e 8.792 para `STRUCT_ACCOUNTFILE`.
+
+### Deploy com Docker Compose
+
+```bash
+git clone https://github.com/alanpetry/OpenWyd.git
+cd OpenWyd
+docker compose up --build -d
+```
+
+Abra [localhost:8080](http://localhost:8080). Só o serviço `web` publica uma porta no host. Os volumes `dbsrv-data`, `tmsrv-data` e `common-data` preservam os dados quando os contêineres são recriados.
+
+Para uma VPS com proxy reverso, use o [compose.yaml](compose.yaml) e direcione o domínio ao serviço `web` na porta 80. O [guia de deploy](docs/linux-docker.md) detalha a configuração de rede, os volumes e a geração de imagens para amd64 e arm64.
 
 ## Cliente no navegador
 
-O Emscripten compila o [cliente C++](Projects/TMProject) para WebAssembly. A [camada de compatibilidade](webclient/client-wasm/compat) traduz as chamadas de Direct3D 9 para WebGL 2 e entrega os eventos de teclado e mouse ao código do jogo.
+### Direct3D 9 e WebGL 2
 
-## Servidores Linux com Docker
+O Emscripten compila o [TMProject](Projects/TMProject) para WebAssembly. As cenas e animações continuam no cliente C++. A [camada gráfica](webclient/client-wasm/compat/src/win32_emscripten_stubs.cpp) traduz estados de renderização, texturas e comandos de desenho do Direct3D 9 para WebGL 2.
 
-```text
-Navegador ── WebSocket ──▶ Nginx /ws ──▶ wsproxy ── TCP ──▶ TMSrv ──▶ DBSrv
-```
+<img src="docs/media/webgl.gif" width="100%" alt="Renderização de terreno, personagens e efeitos em WebGL 2 no Chrome">
 
-O [TMSrv](Servidor/Source/Code/TMSrv) processa movimento, combate e NPCs. O [DBSrv](Servidor/Source/Code/DBSrv) autentica contas e grava personagens e guildas em arquivos. O [Compose](compose.yaml) mantém esses dados em volumes e deixa as portas dos servidores na rede interna.
+<details>
+<summary><strong>Resolução da janela e modo legado em 800 × 600</strong></summary>
 
-Na raiz do repositório, execute `docker compose up --build -d` e abra [localhost:8080](http://localhost:8080). Para publicar em uma VPS, consulte a [configuração de rede e volumes](docs/linux-docker.md) e as [orientações de segurança](SECURITY.md).
+O modo otimizado ajusta a área de renderização à janela e permite mudar a escala da interface separadamente.
 
-O [build do GitHub Pages](Servidor/Solo) usa uma adaptação do TMSrv em WebAssembly para funcionar sem uma VPS.
+![Modo otimizado no Chrome](docs/media/optimized.jpg)
 
-## Comparação com o cliente Windows
+O modo legado mantém a resolução lógica escolhida e a proporção da tela original.
 
-O [OpenWyd Compare](tools/openwyd_compare) aplica as mesmas entradas aos dois clientes e compara quadros do mesmo instante da simulação. O [laboratório](tools/openwyd_lab) mede o tempo de carregamento e o desempenho do cliente web.
+![Modo legado em 800 × 600 no Chrome](docs/media/legacy.jpg)
+
+</details>
+
+### Teclado, mouse e interface
+
+O [código do navegador](webclient/client-wasm/build/link/startup_harness.html) converte as coordenadas do ponteiro para a resolução lógica do cliente. Cliques, arrastos e atalhos passam pelos mesmos controles C++ usados no Windows.
+
+<img src="docs/media/input.gif" width="100%" alt="Janelas, arrasto e troca de equipamento no cliente web">
+
+### Arquivos e cache
+
+O [empacotador](webclient/client-wasm/tools/build_wasm_asset_bundle.py) recria a estrutura de diretórios que o cliente espera encontrar em disco. O navegador guarda os dados no IndexedDB e verifica os blocos de 64 MiB com SHA-256 antes de reutilizá-los.
+
+O [build do GitHub Pages](Servidor/Solo) inclui uma versão do TMSrv em WebAssembly para testar o cliente sem conectar a uma VPS.
+
+## Comparação com o Windows
+
+[OpenWyd Compare](tools/openwyd_compare) controla o relógio e as entradas dos dois clientes. Cada quadro do DirectX tem um identificador que permite localizar o quadro correspondente no WebGL.
+
+[OpenWyd Lab](tools/openwyd_lab) reproduz cenários com os mesmos pacotes nos dois clientes. No quadro 21 de `field_move`, é possível comparar a transição da corrida para a posição de repouso. A ferramenta salva as duas capturas, a diferença pixel a pixel e as métricas em JSON.
 
 <details>
 <summary>Compilar e testar o cliente web</summary>

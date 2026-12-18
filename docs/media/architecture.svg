@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 348" role="img" aria-label="WebAssembly, Nginx, wsproxy, TMSrv, DBSrv">
+  <title>OpenWyd · Linux / Docker Compose</title>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".4">
+      <stop stop-color="#0a121c"/><stop offset=".6" stop-color="#142431"/><stop offset="1" stop-color="#0c1822"/>
+    </linearGradient>
+    <pattern id="grid" width="23" height="23" patternUnits="userSpaceOnUse">
+      <path d="M0 .5H23M.5 0V23" stroke="#82a5b7" opacity=".055"/>
+    </pattern>
+    <g id="socket" stroke="#8acbd6" stroke-width="2">
+      <path d="M0 0h124M0 10h124" opacity=".8"/>
+      <path d="m116-6 8 6-8 6M8 4l-8 6 8 6" fill="none"/>
+    </g>
+    <g id="cylinder" fill="#10232e" stroke="#8cb4bf" stroke-width="2">
+      <path d="M-19-8v18c0 12 38 12 38 0V-8M-19 1c0 11 38 11 38 0"/>
+      <ellipse cy="-8" rx="19" ry="8"/>
+    </g>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; text-anchor: middle; fill: #eef2f4; font-weight: 600 }
+      .node { font-size: 28px }
+      .label { font-size: 18px; fill: #b3dbe2; font-weight: 500 }
+      .tag { font-size: 17px; letter-spacing: 3px; fill: #e1c38b; font-weight: 700 }
+      .port { font-family: 'SFMono-Regular',Consolas,'Liberation Mono',monospace; font-size: 19px; fill: #b9cad5; font-weight: 400 }
+    </style>
+  </defs>
+  <rect width="1200" height="348" rx="12" fill="url(#bg)"/>
+  <rect width="1200" height="348" rx="12" fill="url(#grid)"/>
+  <path stroke="#607d88" stroke-width="1.5" fill="none" d="M440 35H268l-12 12v37m0 78v140l12 12h886l12-12V47l-12-12H948"/>
+  <path stroke="#d7b577" opacity=".68" d="M459 35h76m330 0h65M50 35h56m59 0h56"/>
+  <text class="tag" x="700" y="41">LINUX   /   DOCKER COMPOSE</text>
+  <path d="m136 23 3 9 10 3-10 3-3 9-3-9-10-3 10-3Z" fill="#d7b577"/>
+  <g transform="translate(0 123)">
+    <use href="#socket" x="190"/><use href="#socket" x="423"/>
+    <use href="#socket" x="659"/><use href="#socket" x="894"/>
+  </g>
+  <g class="label">
+    <text class="label" x="252" y="103">/ws</text>
+    <text class="label" x="485" y="103">WebSocket</text>
+    <text class="label" x="721" y="103">TCP</text>
+    <text class="label" x="956" y="103">TCP</text>
+  </g>
+  <g fill="none" stroke="#f1d194" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Browser and renderer -->
+    <g transform="translate(136 126)">
+      <rect x="-42" y="-34" width="84" height="65" rx="6"/>
+      <path d="M-41-19h82m-70-8h1m7 0h1m7 0h1" stroke-width="3.5"/>
+      <path d="m-18-5-12 10 12 10m36-20 12 10-12 10M5-9-5 19"/>
+    </g>
+    <!-- HTTP entry point -->
+    <g transform="translate(368 126)">
+      <path d="M0-41 36-20V20L0 41-36 20v-40Z"/>
+      <path d="M-13 17v-34l26 34v-34" stroke-width="6"/>
+    </g>
+    <!-- Binary forwarding -->
+    <g transform="translate(603 126)">
+      <path d="M-35-14h67L20-26m15 40h-67l12 12"/>
+      <path d="M-35 2v26m70-30v-26M-20-32v7m40 50v7" stroke="#91ccd5" opacity=".76"/>
+    </g>
+    <!-- Simulation -->
+    <g transform="translate(837 126)">
+      <path d="M0-40 39-18 0 4-39-18Z M-39-18v42L0 45l39-21v-42M0 4v41"/>
+      <path d="M-19-29 20-7v41m-40 0V-7L19-29M-39 3l39 22L39 3" stroke="#91ccd5" stroke-width="2"/>
+    </g>
+    <!-- File service -->
+    <g transform="translate(1071 126)">
+      <path d="M-30-35h40l20 20v50h-60zM10-35v20h20M-16-2h32m-32 12h32m-32 12H6"/>
+    </g>
+  </g>
+  <g class="node">
+    <text x="136" y="205">WebAssembly</text>
+    <text x="368" y="205">Nginx</text>
+    <text x="603" y="205">wsproxy</text>
+    <text x="837" y="205">TMSrv</text>
+    <text x="1071" y="205">DBSrv</text>
+  </g>
+  <g>
+    <text class="port" x="136" y="235">WebGL 2</text>
+    <text class="port" x="368" y="235">:80</text>
+    <text class="port" x="603" y="235">:8282</text>
+    <text class="port" x="837" y="235">:8281</text>
+    <text class="port" x="1071" y="235">:7514</text>
+  </g>
+  <g fill="none" stroke="#779ba8" stroke-width="1.8">
+    <path d="M837 248v9h234v-9m-234 9v8m234-8v8M837 257H611v8"/>
+  </g>
+  <use href="#cylinder" x="559" y="286"/><use href="#cylinder" x="780" y="286"/><use href="#cylinder" x="1012" y="286"/>
+  <g>
+    <text class="port" x="652" y="292">common-data</text>
+    <text class="port" x="868" y="292">tmsrv-data</text>
+    <text class="port" x="1096" y="292">dbsrv-data</text>
+  </g>
+</svg>
