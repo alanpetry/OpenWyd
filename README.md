@@ -12,16 +12,8 @@ only the platform layer required to run it in modern environments.
 
 ### Try the current build
 
-The public ARM64 test build creates an anonymous demo account in the browser
-and connects it to the real Linux TMSrv/DBSrv stack. No login or password is
-requested; the account is kept in this browser and opens at character
-selection:
-
-<http://lqlwog0msgaa8hrmnzvuhi59.37.27.16.244.sslip.io/>
-
-The first load is intentionally large because the preview includes the
-complete currently required client asset bundle. This is a temporary public
-test environment and its server state may be reset during development.
+[Open the Field preview](https://alanpetry.github.io/OpenWyd/) directly in
+your browser. The initial download is about 506 MiB. No account is required.
 
 ### Current progress
 
@@ -130,17 +122,8 @@ modernos.
 
 ### Teste a versão atual
 
-A versão pública ARM64 cria uma conta de demonstração anônima no navegador e
-conecta ao TMSrv/DBSrv real executando em Linux. Não é solicitado login ou
-senha; a conta fica guardada neste navegador e abre diretamente na seleção de
-personagens:
-
-<http://lqlwog0msgaa8hrmnzvuhi59.37.27.16.244.sslip.io/>
-
-O primeiro carregamento é propositalmente grande porque a prévia inclui o
-bundle completo de assets do cliente requerido hoje. Este é um ambiente
-público temporário de testes e o estado do servidor pode ser restaurado durante
-o desenvolvimento.
+[Abra a prévia do Field](https://alanpetry.github.io/OpenWyd/) no navegador.
+O primeiro acesso baixa cerca de 506 MiB. A entrada é direta, sem conta.
 
 ### O que já foi feito
 
