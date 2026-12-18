@@ -35,6 +35,51 @@ BUILDER_SPEC.loader.exec_module(BUILDER)
 
 
 class WasmLinkFreshnessTests(unittest.TestCase):
+    def test_emxx_resolves_from_active_emsdk_when_path_is_incomplete(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            emsdk = Path(temp)
+            emxx = emsdk / "upstream/emscripten/em++.exe"
+            emxx.parent.mkdir(parents=True)
+            emxx.write_bytes(b"fixture em++")
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"EMSDK": str(emsdk)},
+                    clear=False,
+                ),
+                mock.patch.object(CONTRACT.shutil, "which", return_value=None),
+            ):
+                self.assertEqual(
+                    CONTRACT.resolve_emxx(),
+                    str(emxx.resolve()),
+                )
+
+    def test_compare_ingress_controller_exports_are_linked(self) -> None:
+        linker_source = SCRIPT.read_text(encoding="utf-8")
+        required_exports = (
+            "_wyd_socket_compare_ingress_protocol_version",
+            "_wyd_socket_compare_ingress_status",
+            "_wyd_socket_compare_ingress_status_generation",
+            "_wyd_socket_compare_ingress_status_available",
+            "_wyd_socket_compare_ingress_status_capacity",
+            "_wyd_socket_compare_ingress_status_armed",
+            "_wyd_socket_compare_ingress_status_active",
+            "_wyd_socket_compare_ingress_status_frame_low",
+            "_wyd_socket_compare_ingress_status_frame_high",
+            "_wyd_socket_compare_ingress_status_arm_generation",
+            "_wyd_socket_compare_ingress_status_available_at_arm",
+            "_wyd_socket_compare_ingress_status_capacity_at_arm",
+            "_wyd_socket_compare_ingress_status_quota",
+            "_wyd_socket_compare_ingress_status_consumed",
+            "_wyd_socket_compare_ingress_status_remaining",
+            "_wyd_socket_compare_ingress_arm",
+            "_wyd_socket_compare_ingress_begin",
+            "_wyd_socket_compare_ingress_end",
+        )
+        for export in required_exports:
+            with self.subTest(export=export):
+                self.assertEqual(linker_source.count(f'"{export}"'), 1)
+
     @staticmethod
     def make_repo(root: Path) -> tuple[Path, Path, Path]:
         project = root / "Projects/TMProject"
@@ -136,7 +181,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
 
     def test_header_content_changes_invalidate_contract(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             vcxproj, source, header = self.make_repo(root)
             obj_root = root / "webclient/client-wasm/build/obj"
             first = CONTRACT.make_stamp(
@@ -158,7 +203,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
 
     def test_optimization_and_compile_contract_change_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             vcxproj, source, _ = self.make_repo(root)
             obj_root = root / "webclient/client-wasm/build/obj"
             optimized = CONTRACT.make_stamp(
@@ -174,7 +219,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
 
     def test_compiler_identity_changes_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             vcxproj, source, _ = self.make_repo(root)
             obj_root = root / "webclient/client-wasm/build/obj"
             original_identity = CONTRACT.compiler_identity
@@ -193,7 +238,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
 
     def test_stamp_requires_exact_sources_objects_and_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             vcxproj, source, _ = self.make_repo(root)
             obj_root = root / "webclient/client-wasm/build/obj"
             obj = CONTRACT.object_for_source(root, obj_root, source)
@@ -223,7 +268,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
 
     def test_object_content_change_invalidates_matching_input_stamp(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             vcxproj, source, _ = self.make_repo(root)
             obj_root = root / "webclient/client-wasm/build/obj"
             obj = CONTRACT.object_for_source(root, obj_root, source)
@@ -243,7 +288,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
 
     def test_orphaned_object_is_rejected_before_link(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             _, source, _ = self.make_repo(root)
             obj_root = root / "webclient/client-wasm/build/obj"
             expected = CONTRACT.object_for_source(root, obj_root, source)
@@ -261,7 +306,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             vcxproj, source, _ = self.make_repo(root)
             obj_root = root / "webclient/client-wasm/build/obj"
             report_json = root / "reports/objects.json"
@@ -335,7 +380,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
 
     def test_builder_rechecks_contract_after_hashing_objects(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             vcxproj, source, _ = self.make_repo(root)
             obj_root = root / "webclient/client-wasm/build/obj"
             report_json = root / "reports/objects.json"
@@ -408,7 +453,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
 
     def test_fresh_capture_detects_em_config_toolchain_change(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             vcxproj, source, _ = self.make_repo(root)
             obj_root = root / "webclient/client-wasm/build/obj"
             em_config = root / ".emscripten"
@@ -447,7 +492,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             inputs = self.make_startup_link_contract_inputs(root)
             asset = inputs.pop("asset")
             with self.subTest("captured inputs"):
@@ -503,6 +548,65 @@ class WasmLinkFreshnessTests(unittest.TestCase):
                 ):
                     LINKER.capture_startup_link_contract(**inputs)
 
+    def test_generated_gdi_preload_validates_its_binary_and_manifest_pair(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            inputs = self.make_startup_link_contract_inputs(root)
+            inputs.pop("asset")
+
+            tools = root / "webclient/client-wasm/tools"
+            tools.mkdir(parents=True)
+            (tools / "generate_gdi_font_atlas.cpp").write_text(
+                "int main() { return 0; }\n",
+                encoding="utf-8",
+            )
+            (tools / "build_gdi_font_atlas.py").write_text(
+                "# generated atlas builder\n",
+                encoding="utf-8",
+            )
+            generated = (
+                root
+                / "webclient/client-wasm/build/generated/gdi-font"
+            )
+            generated.mkdir(parents=True)
+            atlas = generated / "openwyd_gdi_tahoma12_a4.bin"
+            manifest = generated / "openwyd_gdi_tahoma12_a4.json"
+            atlas.write_bytes(b"certified atlas")
+            manifest.write_text("{}\n", encoding="utf-8")
+            generated_entries = [
+                (
+                    "webclient/client-wasm/build/generated/gdi-font/"
+                    "openwyd_gdi_tahoma12_a4.bin@/OpenWydGdiFontAtlas.bin"
+                ),
+                (
+                    "webclient/client-wasm/build/generated/gdi-font/"
+                    "openwyd_gdi_tahoma12_a4.json@/OpenWydGdiFontAtlas.json"
+                ),
+            ]
+            inputs["generated_preload_entries"] = generated_entries
+            inputs["preload_entries"] = [
+                *inputs["preload_entries"],
+                *generated_entries,
+            ]
+
+            with mock.patch.object(
+                LINKER,
+                "validate_gdi_font_atlas_manifest",
+            ) as validate:
+                contract = LINKER.capture_startup_link_contract(**inputs)
+
+            validate.assert_called_once_with(
+                root.resolve(),
+                manifest.resolve(),
+                atlas=atlas.resolve(),
+            )
+            self.assertEqual(
+                contract["preload"]["generated_entries"],
+                generated_entries,
+            )
+
     def test_startup_invalidation_removes_only_known_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             link_dir = Path(temp)
@@ -528,7 +632,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             self.make_repo(root)
             link_dir = root / "link"
             link_dir.mkdir()
@@ -580,7 +684,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
 
     def test_compile_failure_invalidates_outputs_and_reports(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             self.make_repo(root)
             link_dir = root / "link"
             link_dir.mkdir()
@@ -635,7 +739,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
 
     def test_link_failure_removes_partial_outputs_and_reports(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             self.make_repo(root)
             link_dir = root / "link"
             link_dir.mkdir()
@@ -677,6 +781,11 @@ class WasmLinkFreshnessTests(unittest.TestCase):
                 mock.patch.object(LINKER, "compile_source"),
                 mock.patch.object(
                     LINKER,
+                    "build_gdi_font_atlas_preload",
+                    return_value=[],
+                ),
+                mock.patch.object(
+                    LINKER,
                     "read_preload_entries",
                     return_value=[],
                 ),
@@ -715,7 +824,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             self.make_repo(root)
             link_dir = root / "link"
             link_dir.mkdir()
@@ -757,6 +866,11 @@ class WasmLinkFreshnessTests(unittest.TestCase):
                     return_value=([root / "obj/TM.o"], False),
                 ),
                 mock.patch.object(LINKER, "compile_source"),
+                mock.patch.object(
+                    LINKER,
+                    "build_gdi_font_atlas_preload",
+                    return_value=[],
+                ),
                 mock.patch.object(
                     LINKER,
                     "read_preload_entries",
@@ -808,7 +922,7 @@ class WasmLinkFreshnessTests(unittest.TestCase):
         self,
     ) -> None:
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
+            root = Path(temp).resolve()
             self.make_repo(root)
             link_dir = root / "link"
             link_dir.mkdir()
@@ -849,6 +963,11 @@ class WasmLinkFreshnessTests(unittest.TestCase):
                     return_value=([root / "obj/TM.o"], False),
                 ),
                 mock.patch.object(LINKER, "compile_source"),
+                mock.patch.object(
+                    LINKER,
+                    "build_gdi_font_atlas_preload",
+                    return_value=[],
+                ),
                 mock.patch.object(
                     LINKER,
                     "read_preload_entries",

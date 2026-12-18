@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstddef>
+
 constexpr int MAX_CARGO = 120;
 constexpr auto MAX_CARRY = 64;
 constexpr auto MAX_VISIBLE_CARRY = MAX_CARRY - 4;
@@ -332,14 +334,17 @@ struct STRUCT_SPELL
 	int AffectResist;
 	int Passive;
 	int ForceDamage;
-	// The official client table stores 104 bytes per spell.  These final two
-	// DWORDs are present in every record (the first is its one-based index) and
-	// must be retained even though this client does not otherwise consume them.
-	int SkillIndex;
-	int Reserved;
+	int SkillId; // Empirical: the official asset stores the one-based record index here.
+	int StartOnCooldown;
 };
 
-static_assert(sizeof(STRUCT_SPELL) == 104, "SkillData.bin record layout changed");
+static_assert(sizeof(STRUCT_SPELL) == 104, "SkillData.bin uses 104-byte spell records");
+static_assert(offsetof(STRUCT_SPELL, Act1) == 48, "SkillData.bin Act1 offset mismatch");
+static_assert(offsetof(STRUCT_SPELL, Act2) == 56, "SkillData.bin Act2 offset mismatch");
+static_assert(offsetof(STRUCT_SPELL, InstanceAttribute) == 64, "SkillData.bin InstanceAttribute offset mismatch");
+static_assert(offsetof(STRUCT_SPELL, ForceDamage) == 92, "SkillData.bin ForceDamage offset mismatch");
+static_assert(offsetof(STRUCT_SPELL, SkillId) == 96, "SkillData.bin SkillId offset mismatch");
+static_assert(offsetof(STRUCT_SPELL, StartOnCooldown) == 100, "SkillData.bin StartOnCooldown offset mismatch");
 
 struct STRUCT_INITITEM
 {

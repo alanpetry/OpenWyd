@@ -967,7 +967,15 @@ if (opts.allStates) {
   console.log(JSON.stringify(aggregate, null, 2));
   process.exit(aggregate.ok ? 0 : 1);
 }
-const browser = await chromium.launch(chromiumLaunchOptions({ headless: true }));
+const browser = await chromium.launch(chromiumLaunchOptions({
+  headless: true,
+  args: [
+    "--enable-webgl",
+    "--ignore-gpu-blocklist",
+    "--use-angle=swiftshader",
+    "--enable-unsafe-swiftshader",
+  ],
+}));
 const page = await browser.newPage({ viewport: opts.viewport });
 const consoleLog = [];
 
@@ -1186,6 +1194,8 @@ let result = {
   drawTraceProbes: [],
   drawTraceTop: [],
   font2: null,
+  gdiFontAtlas: null,
+  gdiFontAtlasValidation: null,
   gameState: null,
   stateDebug: null,
   screen: opts.screen,
@@ -1225,7 +1235,10 @@ try {
     if (typeof window.write === "function") window.write = () => {};
     if (window.Module) {
       Module.print = () => {};
-      Module.printErr = () => {};
+      // Keep runtime stderr visible to Playwright. Suppressing printErr hid
+      // shader compiler/linker failures while the smoke only reported an
+      // unexplained zero-draw frame.
+      Module.printErr = (...args) => console.error(...args);
     }
     const log = document.getElementById("log");
     if (log) log.textContent = "";
@@ -2900,6 +2913,24 @@ try {
       lastNonEmptyText: typeof Module.UTF8ToString === "function" && nonEmptyTextPtr ? Module.UTF8ToString(nonEmptyTextPtr >>> 0) : "",
     };
   });
+  result.gdiFontAtlas = await page.evaluate(() => {
+    const call = (name, ...args) =>
+      (typeof Module[name] === "function" ? Module[name](...args) : null);
+    const unsigned = (value) => (typeof value === "number" ? value >>> 0 : value);
+    return {
+      loaded: call("_wyd_gdi_font_atlas_loaded"),
+      textOutCalls: call("_wyd_gdi_font_atlas_textout_calls"),
+      fallbackCalls: call("_wyd_gdi_font_atlas_fallback_calls"),
+      lastWidth: call("_wyd_gdi_font_atlas_last_width"),
+      lastAlphaHashLo: unsigned(call("_wyd_gdi_font_atlas_last_alpha_hash_lo")),
+      lastAlphaHashHi: unsigned(call("_wyd_gdi_font_atlas_last_alpha_hash_hi")),
+      lastAlphaHistogram: Array.from(
+        { length: 16 },
+        (_, alpha) =>
+          call("_wyd_gdi_font_atlas_last_alpha_histogram", alpha),
+      ),
+    };
+  });
   result.audio = await page.evaluate(() => {
     const call = (name) => (typeof Module[name] === "function" ? Module[name]() : null);
     const state = Module.wydAudio || null;
@@ -3144,6 +3175,57 @@ try {
   const audioTestOk =
     !result.audioTest ||
     result.audioTest.ok === true;
+  const atlasHistogram = result.gdiFontAtlas?.lastAlphaHistogram;
+  const atlasHistogramValid =
+    Array.isArray(atlasHistogram) &&
+    atlasHistogram.length === 16 &&
+    atlasHistogram.every(
+      (value) => Number.isInteger(value) && value >= 0,
+    );
+  const atlasHistogramSum = atlasHistogramValid
+    ? atlasHistogram.reduce((sum, value) => sum + value, 0)
+    : null;
+  const atlasExpectedHistogramPixels =
+    typeof result.gdiFontAtlas?.lastWidth === "number"
+      ? result.gdiFontAtlas.lastWidth * 16
+      : null;
+  const sceneUsesText = (result.font2?.setTextNonEmpty ?? 0) > 0;
+  const atlasValidationErrors = [];
+  if (result.gdiFontAtlas?.loaded !== 1)
+    atlasValidationErrors.push("GDI atlas was not loaded");
+  if (
+    sceneUsesText &&
+    !(result.gdiFontAtlas?.textOutCalls > 0)
+  )
+    atlasValidationErrors.push(
+      "scene rendered text without a GDI-atlas TextOut call",
+    );
+  if (result.gdiFontAtlas?.fallbackCalls !== 0)
+    atlasValidationErrors.push(
+      `stb fallback was used ${result.gdiFontAtlas?.fallbackCalls} time(s)`,
+    );
+  if (
+    (result.gdiFontAtlas?.textOutCalls ?? 0) > 0 &&
+    (
+      !atlasHistogramValid ||
+      atlasHistogramSum !== atlasExpectedHistogramPixels
+    )
+  )
+    atlasValidationErrors.push(
+      "GDI atlas alpha histogram does not match lastWidth*16",
+    );
+  result.gdiFontAtlasValidation = {
+    ok: atlasValidationErrors.length === 0,
+    sceneUsesText,
+    histogramValid: atlasHistogramValid,
+    histogramSum: atlasHistogramSum,
+    expectedHistogramPixels: atlasExpectedHistogramPixels,
+    errors: atlasValidationErrors,
+  };
+  if (atlasValidationErrors.length > 0 && !result.error) {
+    result.error =
+      `GDI font atlas validation failed: ${atlasValidationErrors.join("; ")}`;
+  }
   result.ok =
     result.boot === 1 &&
     result.shutdown === 1 &&
@@ -3165,7 +3247,8 @@ try {
     fieldCapturesAllOk &&
     mouseTestsOk &&
     keyboardTestsOk &&
-    audioTestOk;
+    audioTestOk &&
+    result.gdiFontAtlasValidation.ok;
 } catch (err) {
   result.error = err?.message || String(err);
 }
@@ -3187,6 +3270,9 @@ const output = opts.summaryOnly
       layout: result.layout,
       field: result.field,
       fieldVisual: result.fieldVisual,
+      font2: result.font2,
+      gdiFontAtlas: result.gdiFontAtlas,
+      gdiFontAtlasValidation: result.gdiFontAtlasValidation,
       mouseTests: result.mouseTests,
       keyboardTests: result.keyboardTests,
       audioTest: result.audioTest,

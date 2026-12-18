@@ -155,6 +155,7 @@ extern "C" int wyd_boot_client(int fullscreen) {
   }
 
   WydResetComparePresentState();
+  g_bEndGame = 0;
 
   WydBootLog("[wyd_boot] os-check");
   if (CheckOS()) {
@@ -220,7 +221,13 @@ extern "C" int wyd_render_client() {
 extern "C" int wyd_shutdown_client() {
   if (!g_wyd_app) return 0;
 
-  g_wyd_app->Finalize();
+  // WM_CLOSE follows the original window procedure and finalizes the app
+  // before marking the game as ended.  The browser harness still owns the
+  // NewApp allocation and calls this export to release it, so do not finalize
+  // the same managers and mesh animation buffers a second time.
+  if (!g_bEndGame) {
+    g_wyd_app->Finalize();
+  }
   delete g_wyd_app;
   g_wyd_app = nullptr;
   g_wyd_msg_initialized = false;

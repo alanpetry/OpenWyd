@@ -8,6 +8,11 @@
 #include "TMFieldScene.h"
 #include "OpenWydOptimized.h"
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/console.h>
+#include <cstdio>
+#endif
+
 unsigned int SControl::m_dwStaticID{ 0 };
 int SControl::m_nGridCellSize{ 35 };
 int SCursor::m_nCursorType{ 0 };
@@ -401,7 +406,7 @@ void SPanel::SetVisible(int bVisible)
 	if (m_bVisible == 0 && g_pCurrentScene != nullptr && g_pCurrentScene->m_pControlContainer != nullptr)
 	{
 		if (g_pCurrentScene->m_pControlContainer->m_pPickedControl == this)
-			g_pCurrentScene->m_pControlContainer = nullptr;
+			g_pCurrentScene->m_pControlContainer->m_pPickedControl = nullptr;
 	}
 }
 
@@ -458,7 +463,7 @@ int S3DObj::OnMouseEvent(unsigned int dwFlags, unsigned int wParam, int nX, int 
 	if (dwFlags == WM_MOUSEMOVE)
 		return 0;
 
-	return OnMouseEvent(dwFlags, wParam, nX, nY);
+	return SControl::OnMouseEvent(dwFlags, wParam, nX, nY);
 }
 
 void S3DObj::FrameMove2(stGeomList* pDrawList, TMVector2 ivParentPos, int inParentLayer, int nFlag)
@@ -489,6 +494,16 @@ SCursor::SCursor(int inTextureSetIndex, float inX, float inY, float inWidth, flo
 	m_nPosY = inY;
 	g_pCursor = this;
 	m_pAttachedItem = nullptr;
+#if defined(__EMSCRIPTEN__)
+	char cursorLog[160]{};
+	std::snprintf(
+		cursorLog,
+		sizeof(cursorLog),
+		"[cursor:lifetime] constructed=%p scene=%p",
+		static_cast<void*>(this),
+		static_cast<void*>(g_pCurrentScene));
+	emscripten_console_log(cursorLog);
+#endif
 }
 
 SCursor::~SCursor()
@@ -501,6 +516,34 @@ SCursor::~SCursor()
 			if (m_GeomItem.nLayer >= 0)
 				RemoveRenderControlItem(pControlContainer->m_pDrawControl, &m_GeomItem, m_GeomItem.nLayer);
 		}
+	}
+
+	if (g_pCursor == this)
+	{
+		SCursor* pCurrentSceneCursor = nullptr;
+		if (g_pCurrentScene != nullptr &&
+			g_pCurrentScene->m_pControlContainer != nullptr)
+		{
+			pCurrentSceneCursor =
+				g_pCurrentScene->m_pControlContainer->m_pCursor;
+		}
+
+		g_pCursor =
+			pCurrentSceneCursor != this ?
+			pCurrentSceneCursor :
+			nullptr;
+
+#if defined(__EMSCRIPTEN__)
+		char cursorLog[192]{};
+		std::snprintf(
+			cursorLog,
+			sizeof(cursorLog),
+			"[cursor:lifetime] destroyed-active=%p rebound=%p scene=%p",
+			static_cast<void*>(this),
+			static_cast<void*>(g_pCursor),
+			static_cast<void*>(g_pCurrentScene));
+		emscripten_console_log(cursorLog);
+#endif
 	}
 }
 

@@ -163,25 +163,54 @@ int BASE_ReadItemList()
 
 int BASE_ReadSkillBin()
 {
-    int size = sizeof(STRUCT_SPELL) * MAX_SPELL_LIST;
+    constexpr int kOfficialSkillDataChecksum = 1721795;
+    const size_t size = sizeof(g_pSpell);
     char* temp = (char*)g_pSpell;
+
+    memset(g_pSpell, 0, sizeof(g_pSpell));
 
     FILE* fp = fopen(SkillData_Path, "rb");
 
-    if (fp != NULL)
-    {
-        fread(g_pSpell, size, 1, fp);
-        fclose(fp);
-    }
-    else
+    if (fp == NULL)
     {
         MessageBox(NULL, "Can't read SkillData.bin", "ERROR", NULL);
         return FALSE;
     }
 
-   
+    unsigned char trailer[4]{};
+    const size_t payloadRead = fread(g_pSpell, 1u, size, fp);
+    const size_t trailerRead = fread(trailer, 1u, sizeof(trailer), fp);
+    const int extraByte = fgetc(fp);
+    const int readError = ferror(fp);
+    fclose(fp);
 
-    for (int i = 0; i < size; i++)
+    if (payloadRead != size || trailerRead != sizeof(trailer) ||
+        extraByte != EOF || readError)
+    {
+        LOG_WRITELOG(
+            "SkillData.bin size error | payload=%u/%u trailer=%u/%u extra=%d error=%d\r\n",
+            static_cast<unsigned int>(payloadRead),
+            static_cast<unsigned int>(size),
+            static_cast<unsigned int>(trailerRead),
+            static_cast<unsigned int>(sizeof(trailer)),
+            extraByte,
+            readError);
+        memset(g_pSpell, 0, sizeof(g_pSpell));
+        return FALSE;
+    }
+
+    const int checksum = BASE_GetSum2(temp, static_cast<int>(size));
+    if (checksum != kOfficialSkillDataChecksum)
+    {
+        LOG_WRITELOG(
+            "SkillData.bin checksum error | actual=%d expected=%d\r\n",
+            checksum,
+            kOfficialSkillDataChecksum);
+        memset(g_pSpell, 0, sizeof(g_pSpell));
+        return FALSE;
+    }
+
+    for (size_t i = 0; i < size; i++)
     {
         temp[i] = temp[i] ^ 0x5A;
     }
@@ -234,21 +263,22 @@ int BASE_GetSum2(char* p, int size)
 
     for (int i = 0; i < size; ++i)
     {
+        const int value = static_cast<signed char>(p[i]);
         int mod = i % 9;
         if (mod == 0)
-            sum += 2 * p[i];
+            sum += 2 * value;
         if (mod == 1)
-            sum += p[i] ^ 0xFF;
+            sum += value ^ 0xFF;
         if (mod == 2)
-            sum += p[i] / 3;
+            sum += value / 3;
         if (mod == 3)
-            sum += 2 * p[i];
+            sum += 2 * value;
         if (mod == 4)
-            sum -= p[i] ^ 0x5A;
+            sum -= value ^ 0x5A;
         if (mod == 5)
-            sum -= p[i];
+            sum -= value;
         else
-            sum += p[i] / 5;
+            sum += value / 5;
     }
 
     return sum;
@@ -1694,7 +1724,8 @@ int BASE_CanTrade(STRUCT_ITEM* Dest, STRUCT_ITEM* Carry, char* MyTrade, STRUCT_I
 
 void BASE_ClearItem(STRUCT_ITEM* item)
 {
-    memset(item, 0, sizeof(item));
+    if (item)
+        memset(item, 0, sizeof(*item));
 }
 
 void BASE_SortTradeItem(STRUCT_ITEM* Item, int Type)

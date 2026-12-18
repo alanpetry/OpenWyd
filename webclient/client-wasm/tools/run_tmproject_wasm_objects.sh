@@ -6,4 +6,4 @@ cd "$ROOT_DIR"
 
 source webclient/tools/emsdk_bootstrap.sh
 
-python3 webclient/client-wasm/tools/build_tmproject_wasm_objects.py "$@"
+python3 webclient/client-wasm/tools/build_tmproject_wasm_incremental.py "$@"

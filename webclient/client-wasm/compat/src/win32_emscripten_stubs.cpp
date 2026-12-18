@@ -116,8 +116,18 @@ struct DibSection {
 struct FontInfo {
   std::string face_name;
   int height = 14;
+  int width = 0;
+  int escapement = 0;
+  int orientation = 0;
   int weight = 400;
   bool italic = false;
+  bool underline = false;
+  bool strikeout = false;
+  DWORD charset = 1;
+  DWORD out_precision = 0;
+  DWORD clip_precision = 0;
+  DWORD quality = 0;
+  DWORD pitch_and_family = 0;
 };
 
 struct HdcState {
@@ -126,6 +136,12 @@ struct HdcState {
   COLORREF text_color = 0x00FFFFFF;
   COLORREF bk_color = 0;
   int bk_mode = 2;
+};
+
+struct ImeContextState {
+  DWORD conversion = 0;
+  DWORD sentence = 0;
+  BOOL open = FALSE;
 };
 
 std::unordered_map<void*, DibSection> g_dib_sections;
@@ -155,6 +171,354 @@ FontInfo* FontInfoFor(HFONT font) {
 
 // Forward declare PutDibPixel (defined later in this file)
 void PutDibPixel(DibSection* dib, int x, int y, uint32_t color);
+
+// ---- GDI-generated A4 reference atlas ----
+// The normal Windows source build rasterizes this exact font with GDI.  The
+// WASM link generates and self-tests this atlas on Windows, then preloads it.
+
+#pragma pack(push, 1)
+struct GdiFontAtlasHeader {
+  char magic[8];
+  uint32_t version;
+  uint32_t header_size;
+  int32_t font_height;
+  int32_t font_width;
+  int32_t font_escapement;
+  int32_t font_orientation;
+  int32_t font_weight;
+  uint32_t font_italic;
+  uint32_t font_underline;
+  uint32_t font_strikeout;
+  uint32_t font_charset;
+  uint32_t font_out_precision;
+  uint32_t font_clip_precision;
+  uint32_t font_quality;
+  uint32_t font_pitch_and_family;
+  uint32_t atlas_width;
+  uint32_t atlas_height;
+  uint32_t packed_row_bytes;
+  uint32_t cell_width;
+  uint32_t cell_height;
+  uint32_t columns;
+  uint32_t rows;
+  uint32_t glyph_origin_x;
+  uint32_t glyph_origin_y;
+  uint32_t glyph_count;
+  uint32_t metric_size;
+  uint32_t metrics_offset;
+  uint32_t pixels_offset;
+  uint32_t pixels_size;
+  int32_t text_height;
+  int32_t text_ascent;
+  int32_t text_descent;
+  int32_t text_internal_leading;
+  int32_t text_external_leading;
+  int32_t text_average_width;
+  int32_t text_maximum_width;
+  uint32_t windows_ansi_code_page;
+  uint64_t pixels_fnv1a64;
+  uint8_t font_data_sha256[32];
+};
+
+struct GdiFontGlyphMetric {
+  int16_t advance;
+  int16_t abc_a;
+  int16_t abc_b;
+  int16_t abc_c;
+  int16_t extent_width;
+  int16_t extent_height;
+  uint32_t alpha_pixels;
+};
+#pragma pack(pop)
+
+static_assert(sizeof(GdiFontAtlasHeader) == 196,
+              "GDI atlas header layout changed");
+static_assert(sizeof(GdiFontGlyphMetric) == 16,
+              "GDI atlas glyph metric layout changed");
+
+bool g_gdi_font_atlas_attempted = false;
+bool g_gdi_font_atlas_loaded = false;
+GdiFontAtlasHeader g_gdi_font_atlas_header{};
+std::array<GdiFontGlyphMetric, 256> g_gdi_font_atlas_metrics{};
+std::vector<uint8_t> g_gdi_font_atlas_pixels;
+uint32_t g_gdi_font_atlas_textout_calls = 0;
+uint32_t g_gdi_font_atlas_fallback_calls = 0;
+uint32_t g_gdi_font_atlas_last_width = 0;
+uint64_t g_gdi_font_atlas_last_alpha_hash = 0;
+std::array<uint32_t, 16> g_gdi_font_atlas_last_alpha_histogram{};
+
+uint64_t GdiAtlasFnv1a64(const uint8_t* data, size_t size) {
+  uint64_t value = 14695981039346656037ull;
+  for (size_t index = 0; index < size; ++index) {
+    value ^= data[index];
+    value *= 1099511628211ull;
+  }
+  return value;
+}
+
+bool GdiAtlasFaceEquals(const std::string& left, const char* right) {
+  if (!right || left.size() != std::strlen(right)) return false;
+  for (size_t index = 0; index < left.size(); ++index) {
+    const unsigned char lhs = static_cast<unsigned char>(left[index]);
+    const unsigned char rhs = static_cast<unsigned char>(right[index]);
+    if (std::tolower(lhs) != std::tolower(rhs)) return false;
+  }
+  return true;
+}
+
+bool FontMatchesGdiAtlas(const FontInfo* font) {
+  return font &&
+      GdiAtlasFaceEquals(font->face_name, "Tahoma") &&
+      font->height == 12 &&
+      font->width == 0 &&
+      font->escapement == 0 &&
+      font->orientation == 0 &&
+      font->weight == 500 &&
+      !font->italic &&
+      !font->underline &&
+      !font->strikeout &&
+      font->charset == 1 &&
+      font->out_precision == 4 &&
+      font->clip_precision == 0 &&
+      font->quality == 4 &&
+      font->pitch_and_family == 2;
+}
+
+void EnsureGdiFontAtlas() {
+  if (g_gdi_font_atlas_attempted) return;
+  g_gdi_font_atlas_attempted = true;
+
+  FILE* file = std::fopen("/OpenWydGdiFontAtlas.bin", "rb");
+  if (!file) return;
+  std::fseek(file, 0, SEEK_END);
+  const long file_size = std::ftell(file);
+  std::fseek(file, 0, SEEK_SET);
+  if (file_size <= 0) {
+    std::fclose(file);
+    return;
+  }
+  std::vector<uint8_t> data(static_cast<size_t>(file_size));
+  const size_t received =
+      std::fread(data.data(), 1, data.size(), file);
+  std::fclose(file);
+  if (received != data.size() || data.size() < sizeof(GdiFontAtlasHeader))
+    return;
+
+  GdiFontAtlasHeader header{};
+  std::memcpy(&header, data.data(), sizeof(header));
+  static constexpr char kMagic[8] =
+      {'O', 'W', 'G', 'D', 'A', '4', '\r', '\n'};
+  if (std::memcmp(header.magic, kMagic, sizeof(kMagic)) != 0 ||
+      header.version != 1 ||
+      header.header_size != sizeof(GdiFontAtlasHeader) ||
+      header.font_height != 12 ||
+      header.font_width != 0 ||
+      header.font_escapement != 0 ||
+      header.font_orientation != 0 ||
+      header.font_weight != 500 ||
+      header.font_italic != 0 ||
+      header.font_underline != 0 ||
+      header.font_strikeout != 0 ||
+      header.font_charset != 1 ||
+      header.font_out_precision != 4 ||
+      header.font_clip_precision != 0 ||
+      header.font_quality != 4 ||
+      header.font_pitch_and_family != 2 ||
+      header.windows_ansi_code_page != 1252 ||
+      header.glyph_count != 256 ||
+      header.metric_size != sizeof(GdiFontGlyphMetric) ||
+      header.columns != 16 ||
+      header.rows != 16 ||
+      header.cell_width != 32 ||
+      header.cell_height != 16 ||
+      header.atlas_width != 512 ||
+      header.atlas_height != 256 ||
+      header.packed_row_bytes != 256 ||
+      header.glyph_origin_x != 8 ||
+      header.glyph_origin_y != 0 ||
+      header.text_height <= 0 ||
+      header.text_height >
+          static_cast<int32_t>(header.cell_height) ||
+      header.text_ascent < 0 ||
+      header.text_ascent > header.text_height ||
+      header.text_descent < 0 ||
+      header.text_descent > header.text_height ||
+      header.text_internal_leading < 0 ||
+      header.text_internal_leading > header.text_height ||
+      header.text_external_leading < 0 ||
+      header.text_external_leading >
+          static_cast<int32_t>(header.cell_height) ||
+      header.text_average_width < 0 ||
+      header.text_average_width >
+          static_cast<int32_t>(header.cell_width) ||
+      header.text_maximum_width < 0 ||
+      header.text_maximum_width >
+          static_cast<int32_t>(header.cell_width))
+    return;
+
+  const uint64_t metrics_end =
+      static_cast<uint64_t>(header.metrics_offset) +
+      static_cast<uint64_t>(header.glyph_count) * header.metric_size;
+  const uint64_t pixels_end =
+      static_cast<uint64_t>(header.pixels_offset) + header.pixels_size;
+  if (header.metrics_offset != sizeof(GdiFontAtlasHeader) ||
+      metrics_end > data.size() ||
+      header.pixels_offset != metrics_end ||
+      pixels_end != data.size() ||
+      header.pixels_size !=
+          header.packed_row_bytes * header.atlas_height)
+    return;
+
+  std::array<GdiFontGlyphMetric, 256> metrics{};
+  std::memcpy(metrics.data(),
+              data.data() + header.metrics_offset,
+              sizeof(metrics));
+  const uint32_t cell_pixels = header.cell_width * header.cell_height;
+  for (const GdiFontGlyphMetric& metric : metrics) {
+    if (metric.advance < 0 ||
+        metric.advance > static_cast<int16_t>(header.cell_width) ||
+        metric.extent_width < 0 ||
+        metric.extent_width >
+            static_cast<int16_t>(header.cell_width) ||
+        metric.extent_height < 0 ||
+        metric.extent_height >
+            static_cast<int16_t>(header.cell_height) ||
+        metric.alpha_pixels > cell_pixels)
+      return;
+  }
+
+  const uint8_t* pixels = data.data() + header.pixels_offset;
+  if (GdiAtlasFnv1a64(pixels, header.pixels_size) !=
+      header.pixels_fnv1a64)
+    return;
+
+  g_gdi_font_atlas_metrics = metrics;
+  g_gdi_font_atlas_pixels.assign(pixels, pixels + header.pixels_size);
+  g_gdi_font_atlas_header = header;
+  g_gdi_font_atlas_loaded = true;
+}
+
+uint8_t GdiAtlasAlpha(unsigned char byte, int x, int y) {
+  const int atlas_x =
+      static_cast<int>(byte % g_gdi_font_atlas_header.columns) *
+          static_cast<int>(g_gdi_font_atlas_header.cell_width) +
+      x;
+  const int atlas_y =
+      static_cast<int>(byte / g_gdi_font_atlas_header.columns) *
+          static_cast<int>(g_gdi_font_atlas_header.cell_height) +
+      y;
+  const uint8_t packed =
+      g_gdi_font_atlas_pixels[
+          static_cast<size_t>(atlas_y) *
+              g_gdi_font_atlas_header.packed_row_bytes +
+          static_cast<size_t>(atlas_x / 2)];
+  return (atlas_x & 1) == 0
+      ? static_cast<uint8_t>(packed >> 4)
+      : static_cast<uint8_t>(packed & 0x0f);
+}
+
+int GdiAtlasTextWidth(const char* text, int len) {
+  int width = 0;
+  for (int index = 0; index < len; ++index) {
+    const unsigned char byte = static_cast<unsigned char>(text[index]);
+    width += g_gdi_font_atlas_metrics[byte].advance;
+  }
+  return width;
+}
+
+bool TryRenderGdiAtlas(DibSection* dib, int x, int y,
+                       const char* text, int len, const FontInfo* font,
+                       uint32_t text_color, int background_mode,
+                       int* rendered_width) {
+  if (!FontMatchesGdiAtlas(font)) return false;
+  EnsureGdiFontAtlas();
+  *rendered_width = 0;
+  if (!g_gdi_font_atlas_loaded) return true;
+
+  ++g_gdi_font_atlas_textout_calls;
+  const int width = GdiAtlasTextWidth(text, len);
+  *rendered_width = width;
+  g_gdi_font_atlas_last_width =
+      static_cast<uint32_t>(std::max(0, width));
+  const int sample_height =
+      static_cast<int>(g_gdi_font_atlas_header.cell_height);
+  std::vector<uint8_t> composed(
+      static_cast<size_t>(std::max(0, width)) * sample_height, 0);
+
+  int pen_x = 0;
+  for (int index = 0; index < len; ++index) {
+    const unsigned char byte = static_cast<unsigned char>(text[index]);
+    for (int glyph_y = 0; glyph_y < sample_height; ++glyph_y) {
+      for (int glyph_x = 0;
+           glyph_x < static_cast<int>(g_gdi_font_atlas_header.cell_width);
+           ++glyph_x) {
+        const uint8_t alpha = GdiAtlasAlpha(byte, glyph_x, glyph_y);
+        const int destination_x =
+            pen_x + glyph_x -
+            static_cast<int>(g_gdi_font_atlas_header.glyph_origin_x);
+        if (alpha != 0 && destination_x >= 0 && destination_x < width) {
+          uint8_t& destination =
+              composed[static_cast<size_t>(glyph_y * width + destination_x)];
+          destination = std::max(destination, alpha);
+        }
+      }
+    }
+    pen_x += g_gdi_font_atlas_metrics[byte].advance;
+  }
+
+  g_gdi_font_atlas_last_alpha_histogram.fill(0);
+  for (uint8_t alpha : composed)
+    ++g_gdi_font_atlas_last_alpha_histogram[alpha & 0x0f];
+  g_gdi_font_atlas_last_alpha_hash =
+      GdiAtlasFnv1a64(composed.data(), composed.size());
+
+  // OPAQUE is 2 and TRANSPARENT is 1 in Win32 GDI.
+  if (background_mode != 1) {
+    for (int row = 0; row < g_gdi_font_atlas_header.text_height; ++row) {
+      for (int column = 0; column < width; ++column)
+        PutDibPixel(dib, x + column, y + row, 0);
+    }
+  }
+
+  for (int row = 0; row < sample_height; ++row) {
+    for (int column = 0; column < width; ++column) {
+      const uint8_t source =
+          composed[static_cast<size_t>(row * width + column)];
+      if (source == 0) continue;
+      uint8_t output = source;
+      if (background_mode == 1 &&
+          x + column >= 0 && x + column < dib->width &&
+          y + row >= 0 && y + row < dib->height) {
+        const uint32_t existing =
+            dib->pixels[(y + row) * dib->width + (x + column)];
+        const uint8_t destination =
+            static_cast<uint8_t>((existing >> 28) & 0x0f);
+        output = static_cast<uint8_t>(
+            std::min(15, static_cast<int>(source) +
+                (static_cast<int>(destination) * (15 - source) + 7) / 15));
+      }
+      PutDibPixel(
+          dib,
+          x + column,
+          y + row,
+          (static_cast<uint32_t>(output) << 28) |
+              (text_color & 0x00ffffffu));
+    }
+  }
+  return true;
+}
+
+bool TryMeasureGdiAtlas(const char* text, int len, const FontInfo* font,
+                        int* width, int* height) {
+  if (!FontMatchesGdiAtlas(font)) return false;
+  EnsureGdiFontAtlas();
+  *width = 0;
+  *height = 0;
+  if (!g_gdi_font_atlas_loaded) return true;
+  *width = GdiAtlasTextWidth(text, len);
+  *height = g_gdi_font_atlas_header.text_height;
+  return true;
+}
 
 std::vector<unsigned char> g_font_file_data;
 stbtt_fontinfo g_font_stb;
@@ -319,8 +683,15 @@ int FloorDiv(int value, int divisor) {
 // Returns rendered width.  Writes alpha-blended glyphs into dib->pixels.
 int RenderTextToDIB(DibSection* dib, int x, int y,
                     const char* text, int len,
-                    FontInfo* finfo, uint32_t text_color) {
+                    FontInfo* finfo, uint32_t text_color,
+                    int background_mode) {
   if (!dib || !dib->pixels || !text || len <= 0) return 0;
+  int atlas_width = 0;
+  if (TryRenderGdiAtlas(
+          dib, x, y, text, len, finfo, text_color, background_mode,
+          &atlas_width))
+    return atlas_width;
+  ++g_gdi_font_atlas_fallback_calls;
   EnsureFontRenderer();
   if (g_font_file_data.empty()) return 0;
 
@@ -425,6 +796,11 @@ int MeasureTextWidth(const char* text, int len, FontInfo* finfo) {
         2);
     if (browser_width >= 0) return browser_width;
   }
+  int atlas_width = 0;
+  int atlas_height = 0;
+  if (TryMeasureGdiAtlas(
+          text, len, finfo, &atlas_width, &atlas_height))
+    return atlas_width;
   EnsureFontRenderer();
   if (g_font_file_data.empty()) return len * 8;
 
@@ -527,6 +903,19 @@ std::mutex g_mutex;
 std::unordered_set<FileHandle*> g_file_handles;
 std::unordered_set<FindHandle*> g_find_handles;
 std::unordered_set<InternetHandle*> g_internet_handles;
+std::unordered_map<HIMC, ImeContextState> g_ime_contexts;
+std::unordered_map<HWND, HIMC> g_window_ime_contexts;
+
+HIMC DefaultImeContext() {
+  return reinterpret_cast<HIMC>(static_cast<uintptr_t>(1));
+}
+
+ImeContextState* ImeStateFor(HIMC context) {
+  static ImeContextState default_context;
+  if (context == DefaultImeContext()) return &default_context;
+  auto found = g_ime_contexts.find(context);
+  return found == g_ime_contexts.end() ? nullptr : &found->second;
+}
 
 struct WindowState {
   LONG style = WS_OVERLAPPEDWINDOW;
@@ -2826,6 +3215,39 @@ void ApplyColorKeyRGBA(std::vector<uint8_t>* rgba, D3DCOLOR color_key) {
 
 extern "C" {
 
+unsigned int wyd_gdi_font_atlas_loaded() {
+  EnsureGdiFontAtlas();
+  return g_gdi_font_atlas_loaded ? 1u : 0u;
+}
+
+unsigned int wyd_gdi_font_atlas_textout_calls() {
+  return g_gdi_font_atlas_textout_calls;
+}
+
+unsigned int wyd_gdi_font_atlas_fallback_calls() {
+  return g_gdi_font_atlas_fallback_calls;
+}
+
+unsigned int wyd_gdi_font_atlas_last_width() {
+  return g_gdi_font_atlas_last_width;
+}
+
+unsigned int wyd_gdi_font_atlas_last_alpha_hash_lo() {
+  return static_cast<unsigned int>(
+      g_gdi_font_atlas_last_alpha_hash & 0xffffffffull);
+}
+
+unsigned int wyd_gdi_font_atlas_last_alpha_hash_hi() {
+  return static_cast<unsigned int>(
+      g_gdi_font_atlas_last_alpha_hash >> 32);
+}
+
+unsigned int wyd_gdi_font_atlas_last_alpha_histogram(unsigned int alpha) {
+  return alpha < g_gdi_font_atlas_last_alpha_histogram.size()
+      ? g_gdi_font_atlas_last_alpha_histogram[alpha]
+      : 0u;
+}
+
 void wyd_dinput_mouse_event(unsigned int msg, unsigned int wParam, int x, int y, int wheel_delta) {
   WydDInputMouseEvent(msg, wParam, x, y, wheel_delta);
 }
@@ -3558,16 +3980,27 @@ HBITMAP CreateDIBSection(HDC, const BITMAPINFO* pbmi, UINT, void** ppvBits, HAND
 }
 
 HFONT CreateFontA(int nHeight, int nWidth, int nEscapement, int nOrientation,
-                  int fnWeight, DWORD fdwItalic, DWORD, DWORD,
-                  DWORD fdwCharSet, DWORD, DWORD,
-                  DWORD, DWORD, LPCSTR lpszFace) {
-  (void)nWidth; (void)nEscapement; (void)nOrientation;
+                  int fnWeight, DWORD fdwItalic, DWORD fdwUnderline,
+                  DWORD fdwStrikeOut, DWORD fdwCharSet,
+                  DWORD fdwOutputPrecision, DWORD fdwClipPrecision,
+                  DWORD fdwQuality, DWORD fdwPitchAndFamily,
+                  LPCSTR lpszFace) {
   auto* h = NewOpaqueHandle();
   FontInfo info;
   info.face_name = (lpszFace && lpszFace[0]) ? lpszFace : "Tahoma";
   info.height = nHeight;
+  info.width = nWidth;
+  info.escapement = nEscapement;
+  info.orientation = nOrientation;
   info.weight = fnWeight;
   info.italic = (fdwItalic != 0);
+  info.underline = (fdwUnderline != 0);
+  info.strikeout = (fdwStrikeOut != 0);
+  info.charset = fdwCharSet;
+  info.out_precision = fdwOutputPrecision;
+  info.clip_precision = fdwClipPrecision;
+  info.quality = fdwQuality;
+  info.pitch_and_family = fdwPitchAndFamily;
   g_font_info[reinterpret_cast<void*>(h)] = info;
   return reinterpret_cast<HFONT>(h);
 }
@@ -3638,7 +4071,8 @@ BOOL TextOutA(HDC hdc, int x, int y, LPCSTR text, int count) {
         state->bk_mode == OPAQUE ? 1 : 0);
     if (browser_width >= 0) return TRUE;
   }
-  RenderTextToDIB(dib, x, y, text, chars, finfo, text_color);
+  RenderTextToDIB(
+      dib, x, y, text, chars, finfo, text_color, state->bk_mode);
   return TRUE;
 }
 BOOL GetTextExtentPoint32A(HDC hdc, LPCSTR lpString, int c, SIZE* pSize) {
@@ -3653,9 +4087,18 @@ BOOL GetTextExtentPoint32A(HDC hdc, LPCSTR lpString, int c, SIZE* pSize) {
   }
   HdcState* state = HdcStateFor(hdc);
   FontInfo* finfo = state ? FontInfoFor(state->font) : nullptr;
-  pSize->cx = MeasureTextWidth(lpString, chars, finfo);
-  int font_h = finfo ? std::abs(finfo->height) : 14;
-  pSize->cy = font_h + 4;
+  int atlas_width = 0;
+  int atlas_height = 0;
+  if (!(wyd_optimized_view_enabled() != 0 && WydBrowserFontReady()) &&
+      TryMeasureGdiAtlas(
+          lpString, chars, finfo, &atlas_width, &atlas_height)) {
+    pSize->cx = atlas_width;
+    pSize->cy = atlas_height;
+  } else {
+    pSize->cx = MeasureTextWidth(lpString, chars, finfo);
+    int font_h = finfo ? std::abs(finfo->height) : 14;
+    pSize->cy = font_h + 4;
+  }
   return TRUE;
 }
 ATOM RegisterClassA(const WNDCLASSA* wndClass) {
@@ -3712,6 +4155,7 @@ HWND CreateWindowExA(DWORD,
 BOOL DestroyWindow(HWND hWnd) {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_windows.erase(hWnd);
+  g_window_ime_contexts.erase(hWnd);
   if (g_focus == hWnd) g_focus = nullptr;
   return TRUE;
 }
@@ -4068,22 +4512,81 @@ UINT ImmGetDescriptionA(HKL, LPSTR lpszDescription, UINT uBufLen) {
   return static_cast<UINT>(std::strlen(lpszDescription));
 }
 
-HIMC ImmCreateContext(void) { return reinterpret_cast<HIMC>(NewOpaqueHandle()); }
-BOOL ImmDestroyContext(HIMC) { return TRUE; }
-HIMC ImmGetContext(HWND) { return reinterpret_cast<HIMC>(1); }
-BOOL ImmReleaseContext(HWND, HIMC) { return TRUE; }
-HIMC ImmAssociateContext(HWND, HIMC hIMC) { return hIMC; }
-HWND ImmGetDefaultIMEWnd(HWND hWnd) { return hWnd; }
+HIMC ImmCreateContext(void) {
+  HIMC context = reinterpret_cast<HIMC>(NewOpaqueHandle());
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_ime_contexts.emplace(context, ImeContextState{});
+  return context;
+}
 
-BOOL ImmGetConversionStatus(HIMC, LPDWORD lpfdwConversion, LPDWORD lpfdwSentence) {
-  if (lpfdwConversion) *lpfdwConversion = 0;
-  if (lpfdwSentence) *lpfdwSentence = 0;
+BOOL ImmDestroyContext(HIMC hIMC) {
+  if (!hIMC || hIMC == DefaultImeContext()) return FALSE;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_ime_contexts.erase(hIMC) == 0) return FALSE;
+  for (auto& window : g_window_ime_contexts) {
+    if (window.second == hIMC) window.second = nullptr;
+  }
   return TRUE;
 }
 
-BOOL ImmSetConversionStatus(HIMC, DWORD, DWORD) { return TRUE; }
-BOOL ImmSetOpenStatus(HIMC, BOOL) { return TRUE; }
-BOOL ImmGetOpenStatus(HIMC) { return FALSE; }
+HIMC ImmGetContext(HWND hWnd) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  auto found = g_window_ime_contexts.find(hWnd);
+  return found == g_window_ime_contexts.end()
+      ? DefaultImeContext()
+      : found->second;
+}
+
+BOOL ImmReleaseContext(HWND, HIMC hIMC) {
+  return hIMC != nullptr ? TRUE : FALSE;
+}
+
+HIMC ImmAssociateContext(HWND hWnd, HIMC hIMC) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  auto found = g_window_ime_contexts.find(hWnd);
+  HIMC previous = found == g_window_ime_contexts.end()
+      ? DefaultImeContext()
+      : found->second;
+  g_window_ime_contexts[hWnd] = hIMC;
+  return previous;
+}
+HWND ImmGetDefaultIMEWnd(HWND hWnd) { return hWnd; }
+
+BOOL ImmGetConversionStatus(HIMC hIMC,
+                            LPDWORD lpfdwConversion,
+                            LPDWORD lpfdwSentence) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ImeContextState* state = ImeStateFor(hIMC);
+  if (!state) return FALSE;
+  if (lpfdwConversion) *lpfdwConversion = state->conversion;
+  if (lpfdwSentence) *lpfdwSentence = state->sentence;
+  return TRUE;
+}
+
+BOOL ImmSetConversionStatus(HIMC hIMC,
+                            DWORD fdwConversion,
+                            DWORD fdwSentence) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ImeContextState* state = ImeStateFor(hIMC);
+  if (!state) return FALSE;
+  state->conversion = fdwConversion;
+  state->sentence = fdwSentence;
+  return TRUE;
+}
+
+BOOL ImmSetOpenStatus(HIMC hIMC, BOOL fOpen) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ImeContextState* state = ImeStateFor(hIMC);
+  if (!state) return FALSE;
+  state->open = fOpen ? TRUE : FALSE;
+  return TRUE;
+}
+
+BOOL ImmGetOpenStatus(HIMC hIMC) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ImeContextState* state = ImeStateFor(hIMC);
+  return state ? state->open : FALSE;
+}
 
 void OutputDebugStringA(LPCSTR lpOutputString) {
   if (lpOutputString) std::fprintf(stderr, "[Debug] %s\n", lpOutputString);

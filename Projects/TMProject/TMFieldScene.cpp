@@ -1816,6 +1816,13 @@ int TMFieldScene::InitializeScene()
 	if (m_pMyHuman->Is2stClass() == 2 && g_pObjectManager->m_stMobData.CurrentScore.Level >= 79)
 		g_pSpell[102].Delay = 1000;
 
+	const unsigned int dwServerTime = g_pTimerManager->GetServerTime();
+	for (int i = 0; i < MAX_SPELL_LIST; ++i)
+	{
+		if (g_pSpell[i].StartOnCooldown)
+			m_dwSkillLastTime[i] = dwServerTime;
+	}
+
 	if (!m_pObjectContainerList[0]->Load(szDataPath))
 	{
 		LOG_WRITELOG("DataFile Not Found\r\n");

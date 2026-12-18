@@ -65,6 +65,8 @@ INPUT 1 <frame_id> KEY_DOWN <virtual_key>
 INPUT 1 <frame_id> KEY_UP <virtual_key>
 INPUT 1 <frame_id> CHAR <cp1252_byte>
 RANDOM_SEED <seed:uint32>
+INGRESS_STATUS 1 <frame_id:uint64>
+INGRESS_ARM 1 <frame_id:uint64> <generation:uint32> <quota_bytes:uint32>
 STEP <frame_id:uint64> <time_ms:uint32>
 CLOSE
 ```
@@ -76,6 +78,9 @@ READY 1 <pid> <width> <height> <capture_enabled:0|1>
 PONG
 INPUT_QUEUED <input_sequence> <frame_id>
 RANDOM_SEEDED <seed:uint32>
+INGRESS_STATUS 1 <frame_id> <generation> <available_bytes> <capacity_bytes> <armed:0|1>
+INGRESS_ARMED 1 <frame_id> <generation> <quota_bytes>
+INGRESS_STALE 1 <frame_id> <generation> <available_bytes> <capacity_bytes>
 STEP_ACCEPTED <frame_id> <time_ms>
 PRESENT <frame_id> <time_ms> <capture_hresult:0xHHHHHHHH> <snapshot_written:0|1>
 ERROR <stable_code>
@@ -87,6 +92,26 @@ Frame IDs must increase strictly across accepted `STEP` commands. A second
 step is rejected while one is pending or active. `time_ms` is the exact DWORD
 returned by both controlled clock wrappers after that command. The Python
 encoder/parser and its bounds checks are in `native_pipe_protocol.py`.
+
+Every `STEP` also requires a successful `INGRESS_ARM` for that same future
+frame, including frames whose quota is zero. `INGRESS_STATUS` reports a
+generation-stamped observation of bytes currently readable from the active
+login or game socket and the unused capacity of the client's original receive
+buffer. The controller queries the native and WASM endpoints, chooses the
+minimum safe byte count, and arms both with that exact quota. If bytes or the
+active socket changed between observation and arm, `INGRESS_STALE` returns the
+new observation and the controller retries both sides before accepting the
+step.
+
+The arm opens only during the matching logical frame. `CPSock::Receive` may
+copy at most the armed byte count; a synthetic original `FD_READ` notification
+ensures the exact quota is offered to the unchanged packet parser. Further
+bytes remain in the OS socket buffer until another frame is armed. At
+`Present`, the bridge requires the complete quota to have been consumed before
+it emits `PRESENT`; under-consumption is a terminal protocol error. Native and
+WASM snapshots record the armed generation, quota, capacity, and consumed
+count. This barrier transports and schedules byte counts only. It never reads
+opcodes or interprets, rewrites, reorders, or fabricates payload bytes.
 
 `OPENWYD_COMPARE_RANDOM_SEED` is optional. When present, it is parsed and armed
 at the start of `wWinMain`, before `NewApp` construction, so pre-boot random
@@ -121,11 +146,15 @@ that queue while the frame remains active, so every input and socket handler
 observes the clock assigned to that step and traverses the original `MsgProc`,
 `EventTranslator`, controls, and scene handlers before the frame.
 
-With no accepted `STEP`, the pump removes only `WM_CLOSE` for the game window
-or the thread's `WM_QUIT`. Input, timer, window, and socket notifications
-(including the login and game `WM_USER + 1`/`WM_USER + 100` events) remain
-queued until the next controlled frame. This keeps shutdown functional without
-letting network state advance between logical ticks.
+With no accepted `STEP`, the pump removes `WM_CLOSE` for the game window, the
+thread's `WM_QUIT`, and the login/game `WM_USER + 1`/`WM_USER + 100` socket
+notifications. The socket notifications traverse the original window
+procedure while the ingress quota is closed, so `FD_READ` copies no bytes and
+`FD_CLOSE` can still tear down a dead connection. Input, timer, and other
+window notifications remain queued until the next controlled frame. After
+posting that frame's injected inputs, the bridge drains any already-queued
+socket notifications once more before activating ingress; therefore the fresh
+quota notification cannot overtake those inputs.
 
 The bridge commits the frame ID, controlled clock, and `STEP_ACCEPTED` only
 after every Win32 message was posted successfully. `PostMessage` cannot roll
@@ -208,8 +237,9 @@ information is not synthesized.
 
 ## Current limits
 
-- This is only the native endpoint. It does not yet synchronize a WASM tick or
-  prove parity with one.
+- The paired controller synchronizes native and WASM ticks and network-byte
+  ingress, but the first source-built server/client run after a protocol change
+  is still required to prove the integration against real traffic.
 - Startup code before the native window and bridge initialization still sees
   the Windows clocks. After arming, `timeGetTime` and `GetTickCount` are
   controlled; `time()`, QPC, audio clocks, and server time are not rewritten.

@@ -9,6 +9,7 @@ struct IDirect3DDevice9;
 // The native comparison bridge is armed only when OPENWYD_COMPARE_PIPE is set.
 // All functions are called from the client main thread, except for the clock
 // wrappers, which are safe to call from any client thread.
+void OpenWydComparePrepareProcessFromEnvironment();
 bool OpenWydCompareArmRandomFromEnvironment();
 bool OpenWydCompareInitialize(HWND hWnd, unsigned int width, unsigned int height);
 void OpenWydComparePoll();
